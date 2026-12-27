@@ -103,6 +103,7 @@ for (const mode of ['normal', 'proxy'] as const) {
     const TOKEN = crypto.randomBytes(24).toString('hex');
     let srv: Server;
     let off: Server; // no credentials configured
+    let tokenOnly: Server; // ADMIN_TOKEN only, no fingerprints
     let adminCert: { cert: string; key: string; fp: string };
     let otherCert: { cert: string; key: string; fp: string };
     let thirdCert: { cert: string; key: string; fp: string };
@@ -136,8 +137,8 @@ for (const mode of ['normal', 'proxy'] as const) {
       walk(srv.pub);
       return found;
     };
-    // Token session: bound to otherCert's fingerprint, no id in any URL.
-    const A = (p: string, input = '') => G(`/admin${p}${input ? '?' + input : ''}`, cert(otherCert));
+    // Authorized certificate: no login, no id in any URL.
+    const A = (p: string, input = '') => G(`/admin${p}${input ? '?' + input : ''}`, cert(adminCert));
 
     before(async () => {
       if (!haveOpenssl()) throw new Error('openssl is required for integration tests');
@@ -151,6 +152,7 @@ for (const mode of ['normal', 'proxy'] as const) {
         tmpRoot, 'main', serverCert
       );
       off = await startServer({ ...common }, tmpRoot, 'off', serverCert);
+      tokenOnly = await startServer({ ...common, ADMIN_TOKEN: TOKEN }, tmpRoot, 'tokenonly', serverCert);
       outside = path.join(srv.root, 'outside');
       fs.mkdirSync(outside);
       fs.symlinkSync(outside, path.join(srv.pub, 'link'));
@@ -161,6 +163,7 @@ for (const mode of ['normal', 'proxy'] as const) {
     after(async () => {
       await srv?.stop();
       await off?.stop();
+      await tokenOnly?.stop();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     });
 
@@ -246,41 +249,56 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(read('+route.gmi').toString(), 'secret');
     });
 
-    test('titan disabled and /admin 51 without configured credentials', async () => {
+    test('titan disabled without credentials; /admin disabled (50) with a clear message', async () => {
       const r = await titan({ ...conn(off), path: '/x.gmi', data: Buffer.from('a'), token: TOKEN });
       assert.equal(r.status, 50);
-      assert.equal((await G('/admin', {}, off)).status, 51);
-      assert.equal((await G('/admin/raw/x', cert(adminCert), off)).status, 51);
+      for (const [p, extra] of [['/admin', {}], ['/admin/raw/x', cert(adminCert)], ['/admin', cert(otherCert)]] as const) {
+        const a = await G(p, extra, off);
+        assert.equal(a.status, 50, p);
+        assert.match(a.header, /ADMIN_CERT_FINGERPRINTS/);
+      }
       assert.equal(fs.existsSync(path.join(off.pub, 'x.gmi')), false);
     });
 
+    test('ADMIN_TOKEN alone keeps Titan working but leaves /admin disabled', async () => {
+      const up = await titan({ ...conn(tokenOnly), path: '/viatoken.gmi', data: Buffer.from('tok'), token: TOKEN });
+      assert.equal(up.status, 30);
+      assert.equal(fs.readFileSync(path.join(tokenOnly.pub, 'viatoken.gmi'), 'utf-8'), 'tok');
+      for (const [p, extra] of [['/admin', {}], [`/admin?${TOKEN}`, cert(otherCert)], ['/admin/files/', cert(adminCert)]] as const) {
+        const a = await G(p, extra, tokenOnly);
+        assert.equal(a.status, 50, p);
+        assert.match(a.header, /ADMIN_CERT_FINGERPRINTS/);
+      }
+    });
+
     test('admin without a client certificate answers 60', async () => {
-      for (const p of ['/admin', `/admin?${TOKEN}`, '/admin/files/']) assert.equal((await G(p)).status, 60, p);
+      for (const p of ['/admin', `/admin?${TOKEN}`, '/admin/files/', '/admin/raw/', '/admin/view/index.gmi', '/admin/do/write/x.gmi?a'])
+        assert.equal((await G(p)).header, '60 Client certificate required', p);
     });
-    test('admin login via token creates a session bound to the certificate', async () => {
-      const own = cert(otherCert);
-      assert.equal((await G('/admin', own)).header.startsWith('11 '), true);
-      assert.equal((await G('/admin?bad-token-value-123', own)).header.startsWith('11 '), true);
-      assert.equal((await G('/admin/files/', own)).header, '30 /admin');
-      const ok = await G(`/admin?${TOKEN}`, own);
-      assert.equal(ok.header, '30 /admin/');
-      const dash = await A('/');
-      assert.equal(dash.status, 20);
-      const body = dash.body.toString();
-      assert.match(body, /=> \/admin\/files\//);
-      assert.ok(!/\/admin\/s\//.test(body), 'no session id scheme in URLs');
-      assert.match(body, /\/admin\/logout/);
-      // Another certificate does not inherit the session.
-      const other = cert(thirdCert);
-      assert.equal((await G('/admin/', other)).header.startsWith('11 '), true);
-      assert.equal((await G('/admin/files/', other)).header, '30 /admin');
-      // The old /admin/s/<id>/ scheme is gone.
-      assert.equal((await G('/admin/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/', other)).header, '30 /admin');
+
+    test('admin with an unauthorized certificate answers 61 and there is no token login', async () => {
+      for (const own of [cert(otherCert), cert(thirdCert)]) {
+        for (const p of ['/admin', '/admin/', `/admin?${TOKEN}`, '/admin/files/', '/admin/raw/', '/admin/view/index.gmi', '/admin/do/write/new.gmi?x', '/admin/logout', '/admin/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/'])
+          assert.equal((await G(p, own)).header, '61 Certificate not authorised', p);
+      }
+      assert.equal(fs.existsSync(path.join(srv.pub, 'new.gmi')), false);
     });
-    test('admin with certificate needs no login', async () => {
-      const r = await G('/admin', cert(adminCert));
+
+    test('admin with an authorized certificate needs no login and no id in URLs', async () => {
+      const r = await A('');
       assert.equal(r.status, 20);
-      assert.match(r.body.toString(), /=> \/admin\/files\//);
+      const body = r.body.toString();
+      assert.match(body, /=> \/admin\/files\//);
+      assert.doesNotMatch(body, /\/admin\/s\/|logout|(^|\n)=> \/admin\/[A-Za-z0-9_-]{20,}/);
+      for (const p of ['/', '/files/', '/raw/', '/raw/index.gmi', '/view/index.gmi']) {
+        const page = await A(p);
+        assert.equal(page.status, 20, p);
+        assert.doesNotMatch(page.body.toString(), /\/admin\/s\/|logout/, p);
+      }
+      assert.equal((await A('/view/index.gmi')).body.toString(), '# Hello\n');
+      // The old /admin/s/<id>/ scheme and logout are plain unknown routes now.
+      assert.equal((await A('/logout')).status, 51);
+      assert.equal((await A('/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/')).status, 51);
     });
 
     test('admin file management flow', async () => {
@@ -359,14 +377,6 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal((await A('/do/cdel/000000000000000000000000', 'yes')).status, 51);
     });
 
-    test('logout revokes the session', async () => {
-      const own = cert(thirdCert);
-      assert.equal((await G(`/admin?${TOKEN}`, own)).header, '30 /admin/');
-      assert.equal((await G('/admin/', own)).status, 20);
-      assert.equal((await G('/admin/logout', own)).header, '30 /admin');
-      assert.equal((await G('/admin/', own)).header.startsWith('11 '), true);
-      assert.equal((await G('/admin/files/', own)).header, '30 /admin');
-    });
     test('rate limit after repeated bad tokens, per real client address', async () => {
       let seen44 = false;
       const proxySrc = '192.0.2.99';
@@ -394,7 +404,7 @@ for (const mode of ['normal', 'proxy'] as const) {
       await new Promise((r) => setTimeout(r, 200));
       const out = srv.output().toLowerCase();
       assert.ok(out.includes('titan upload:'));
-      assert.ok(out.includes('admin login (token)'));
+      assert.ok(!out.includes('admin login'));
       assert.ok(!out.includes(TOKEN), 'token leaked in logs');
       for (const c of [adminCert, otherCert, thirdCert]) {
         const hex = c.fp.replace(/:/g, '').toLowerCase();

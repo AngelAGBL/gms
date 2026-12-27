@@ -7,17 +7,7 @@ import { getMimeType } from '../utils/mime.ts';
 import { t } from '../utils/i18n.ts';
 import { encodePathForUrl, sanitizeLabel, splitSafeSegments } from '../utils/safe-path.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
-import {
-  audit,
-  authenticate,
-  checkRate,
-  createSession,
-  destroySession,
-  getAudit,
-  getCertFingerprint,
-  recordFail,
-  validateSession,
-} from '../services/auth.ts';
+import { audit, authenticate, getAudit } from '../services/auth.ts';
 import {
   FileError,
   createFile,
@@ -129,10 +119,8 @@ function fileErrorReply(socket: tls.TLSSocket, error: unknown) {
 interface Ctx {
   socket: tls.TLSSocket;
   base: string;
-  method: string;
   address: string;
   hostname: string;
-  fp: string | null;
 }
 
 /**
@@ -148,63 +136,23 @@ export async function handleAdmin(
   clientAddress: string,
   hostname: string
 ): Promise<void> {
-  if (!config.adminEnabled) return send(socket, StatusCode.NOT_FOUND, 'Not Found');
+  // Fail closed: without authorized fingerprints the panel is off (a token never opens it).
+  if (!config.adminPanelEnabled) {
+    return send(socket, StatusCode.PERMANENT_FAILURE, t('err_admin_disabled'));
+  }
 
   const rest = pathname.split('/').filter((p) => p).slice(1);
 
-  // 1. Authorized client certificate (no Mongo needed), 2. session bound to the
-  // certificate fingerprint, 3. token login that creates that session.
-  const certAuth = authenticate({ socket });
-  let method: string | null = null;
-  const fp = getCertFingerprint(socket);
-  if (certAuth.ok) {
-    method = 'cert';
-  } else if (!fp) {
-    return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
-  } else if (config.adminToken) {
-    try {
-      if (await validateSession(fp)) method = 'token';
-    } catch (error) {
-      // Fail closed: without MongoDB a token session cannot be verified.
-      logger.error(`Admin session lookup failed: ${error}`);
-      return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions_db'));
+  // Access is by client certificate only: its SHA-256 fingerprint must be in ADMIN_CERT_FINGERPRINTS.
+  const auth = authenticate({ socket });
+  if (!auth.ok) {
+    if (auth.reason === 'no-credentials') {
+      return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
     }
+    return send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised');
   }
 
-  if (!method) {
-    if (!fp) return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
-    if (!config.adminToken) {
-      return send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised');
-    }
-    if (rest.length > 0) return send(socket, StatusCode.REDIRECT_TEMPORARY, '/admin');
-    if (input === '') return send(socket, StatusCode.INPUT_SENSITIVE, t('p_login'));
-    const wait = checkRate(clientAddress);
-    if (wait > 0) return send(socket, StatusCode.SLOW_DOWN, String(wait));
-    let token: string;
-    try {
-      token = decodeURIComponent(input);
-    } catch {
-      return send(socket, StatusCode.BAD_REQUEST, t('err_bad'));
-    }
-    const res = authenticate({ socket, token });
-    if (!res.ok) {
-      recordFail(clientAddress);
-      logger.warn(`Admin login failed from ${clientAddress}`);
-      return send(socket, StatusCode.INPUT_SENSITIVE, t('bad_token'));
-    }
-    let created: boolean;
-    try {
-      created = await createSession(fp);
-    } catch (error) {
-      logger.error(`Admin session create failed: ${error}`);
-      return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions_db'));
-    }
-    if (!created) return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions'));
-    logger.info(`Admin login (token) from ${clientAddress}`);
-    return send(socket, StatusCode.REDIRECT_TEMPORARY, '/admin/');
-  }
-
-  const ctx: Ctx = { socket, base: '/admin', method, address: clientAddress, hostname, fp };
+  const ctx: Ctx = { socket, base: '/admin', address: clientAddress, hostname };
   try {
     await route(ctx, rest, input);
   } catch (error) {
@@ -263,11 +211,10 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
-    ...(c.method === 'token' ? [`=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
   ];
 }
 /** Titles repeat on every page: "# <title>" and the access line. */
-const head = (c: Ctx, title: string) => [`# ${title}`, t('signed_in', c.method === 'cert' ? t('m_cert') : t('m_token'))];
+const head = (c: Ctx, title: string) => [`# ${title}`, t('signed_in', t('m_cert'))];
 async function route(c: Ctx, rest: string[], input: string): Promise<void> {
   const [section, ...tail] = rest;
   switch (section) {
@@ -285,7 +232,6 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/log 🕘 ${t('log')}`,
         ...sec('sec_help'),
         `=> ${c.base}/help ❓ ${t('help')}`,
-        ...(c.method === 'token' ? ['', `=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
       ]);
     case 'files':
       return filesPage(c, decodeParts(tail), input);
@@ -305,9 +251,6 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return logPage(c);
     case 'help':
       return helpPage(c);
-    case 'logout':
-      if (c.method === 'token' && c.fp) await destroySession(c.fp);
-      return send(c.socket, StatusCode.REDIRECT_TEMPORARY, '/admin');
     default:
       return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
   }
@@ -424,8 +367,8 @@ async function download(c: Ctx, rel: string): Promise<void> {
 }
 
 function recordWrite(c: Ctx, action: string, rel: string) {
-  logger.info(`Admin ${action}: ${rel} via ${c.method} from ${c.address}`);
-  audit(action, rel, c.method, c.address);
+  logger.info(`Admin ${action}: ${rel} via cert from ${c.address}`);
+  audit(action, rel, 'cert', c.address);
 }
 
 async function doAction(c: Ctx, action: string | undefined, pathParts: string[], rawInput: string): Promise<void> {
@@ -530,7 +473,7 @@ async function statusPage(c: Ctx): Promise<void> {
     `* ${t('st_proxy', yn(config.proxyEnabled))}`,
     ...sec('sec_security'),
     `* ${t('st_titan', config.titanMaxSize, config.titanTimeoutMs)}`,
-    `* ${t('st_auth', yn(config.adminToken !== ''), config.adminFingerprints.length)}`,
+    `* ${t('st_auth', config.adminFingerprints.length, yn(config.adminToken !== ''))}`,
     ...sec('sec_data'),
     `* ${t('st_mongo', yn(database.isConnected()))}`,
     `* ${t('st_comments', comments)}`,
@@ -570,6 +513,8 @@ function helpPage(c: Ctx) {
     '```',
     `{ printf 'titan://${host}/dir/file.gmi;mime=text/gemini;size=%s;token=%s\\r\\n' "$(wc -c < file.gmi)" "$TITAN_TOKEN"; cat file.gmi; } | openssl s_client -quiet -connect ${host}:${port}`,
     '```',
+    '',
+    t('help_auth'),
     '',
     t('help_status'),
     ...navLinks(c),

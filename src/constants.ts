@@ -47,11 +47,7 @@ export const SCRIPT_MAX_BUFFER = 2 * 1024 * 1024; // 2 MiB of captured stdout.
 /** Titan (upload) request scheme and limits. */
 export const TITAN_PROTOCOL = 'titan://';
 export const MAX_TITAN_CONCURRENT = 4;
-/** Admin sessions (token login): sliding TTL, absolute lifetime and cap. */
-export const ADMIN_SESSION_TTL_MS = 30 * 60_000;
-export const ADMIN_SESSION_MAX_MS = 8 * 60 * 60_000;
-export const ADMIN_MAX_SESSIONS = 50;
-/** Failed credential attempts allowed per client address per window. */
+/** Failed Titan token attempts allowed per client address per window. */
 export const ADMIN_MAX_FAILS = 5;
 export const ADMIN_FAIL_WINDOW_MS = 60_000;
 /** Prefix of in-flight temporary upload files (hidden from listing/serving). */

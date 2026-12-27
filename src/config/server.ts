@@ -44,12 +44,14 @@ export const config = {
   proxyEnabled: process.env.PROXY === 'true',
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */
   logTimezone: process.env.LOG_TIMEZONE || process.env.TZ || 'UTC',
-  /** Shared secret for Titan/admin (empty = unset or too short). Never log it. */
+  /** Shared secret for Titan only (empty = unset or too short). Never log it. */
   adminToken,
-  /** Authorized client certificate SHA-256 fingerprints (uppercase hex). */
+  /** Authorized client certificate SHA-256 fingerprints (uppercase hex), for /admin and Titan. */
   adminFingerprints: fingerprints.valid,
-  /** Admin and Titan are enabled only when some credential is configured. */
+  /** Titan is enabled only when some credential (token or fingerprint) is configured. */
   adminEnabled: adminToken !== '' || fingerprints.valid.length > 0,
+  /** The /admin panel needs at least one authorized certificate fingerprint (the token never opens it). */
+  adminPanelEnabled: fingerprints.valid.length > 0,
   /** Startup diagnostics about ignored credentials (no secret values). */
   adminWarnings: {
     tokenTooShort: rawAdminToken !== '' && adminToken === '',

@@ -37,14 +37,13 @@ export async function handleRequest(
 
     if (!isAllowedDomain(hostname)) {
       socket.write(`${StatusCode.PROXY_REQUEST_REFUSED} Proxy request refused\r\n`);
-      // Host only: the query may carry admin tokens.
+      // Host only: the query may carry secrets.
       logger.error(`Rejected domain: ${hostname}`);
       return;
     }
 
-    // The admin panel takes priority over any public/admin content. Its paths carry
-    // no secrets (sessions are bound to the client certificate), but the query may
-    // hold the login token, so only the path is logged.
+    // The admin panel takes priority over any public/admin content. Its queries can
+    // hold typed input (file contents), so only the path is logged.
     if (pathname === 'admin' || pathname.startsWith('admin/')) {
       logger.info(`Admin request: /${pathname} from ${clientAddress}`);
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);

@@ -47,12 +47,19 @@ if (config.adminWarnings.invalidFingerprints > 0) {
   );
 }
 logger.info(
-  `Admin/Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
+  `/admin: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
+    config.adminFingerprints.length
+  }). Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
     config.adminToken ? 'yes' : 'no'
-  }, certificate fingerprints: ${config.adminFingerprints.length}, Titan max size: ${
-    config.titanMaxSize
-  } bytes)`
+  }, max size: ${config.titanMaxSize} bytes)`
 );
+if (!config.adminPanelEnabled) {
+  logger.warn(
+    `⚠  /admin is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
+      config.adminToken ? ' (ADMIN_TOKEN applies to Titan only and never opens /admin)' : ''
+    }`
+  );
+}
 const shutdown = async (signal: string) => {
   logger.info(`${signal} received, shutting down gracefully...`);
 
