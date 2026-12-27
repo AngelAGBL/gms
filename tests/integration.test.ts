@@ -96,7 +96,6 @@ async function startServer(env: Record<string, string>, tmpRoot: string, label: 
   };
 }
 
-const sidOf = (header: string) => /^30 \/admin\/s\/([A-Za-z0-9_-]{43})\/$/.exec(header)?.[1];
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`integration (${mode} mode)`, { skip }, () => {
@@ -106,6 +105,7 @@ for (const mode of ['normal', 'proxy'] as const) {
     let off: Server; // no credentials configured
     let adminCert: { cert: string; key: string; fp: string };
     let otherCert: { cert: string; key: string; fp: string };
+    let thirdCert: { cert: string; key: string; fp: string };
     let serverCert: { cert: string; key: string };
     let outside: string;
 
@@ -136,14 +136,15 @@ for (const mode of ['normal', 'proxy'] as const) {
       walk(srv.pub);
       return found;
     };
-    let sid = '';
-    const A = (p: string, input = '') => G(`/admin/s/${sid}${p}${input ? '?' + input : ''}`);
+    // Token session: bound to otherCert's fingerprint, no id in any URL.
+    const A = (p: string, input = '') => G(`/admin${p}${input ? '?' + input : ''}`, cert(otherCert));
 
     before(async () => {
       if (!haveOpenssl()) throw new Error('openssl is required for integration tests');
       serverCert = makeCert(tmpRoot, 'server');
       adminCert = makeCert(tmpRoot, 'admin');
       otherCert = makeCert(tmpRoot, 'other');
+      thirdCert = makeCert(tmpRoot, 'third');
       const common: Record<string, string> = mode === 'proxy' ? { PROXY: 'true' } : {};
       srv = await startServer(
         { ...common, ADMIN_TOKEN: TOKEN, ADMIN_CERT_FINGERPRINTS: adminCert.fp, TITAN_MAX_SIZE: '1024', TITAN_TIMEOUT_MS: '1500' },
@@ -253,20 +254,29 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(fs.existsSync(path.join(off.pub, 'x.gmi')), false);
     });
 
-    test('admin login via token creates a session', async () => {
-      assert.equal((await G('/admin')).header.startsWith('11 '), true);
-      assert.equal((await G('/admin?bad-token-value-123')).header.startsWith('11 '), true);
-      assert.equal((await G('/admin/files/')).header, '30 /admin');
-      const ok = await G(`/admin?${TOKEN}`);
-      const s = sidOf(ok.header);
-      assert.ok(s, ok.header);
-      sid = s!;
+    test('admin without a client certificate answers 60', async () => {
+      for (const p of ['/admin', `/admin?${TOKEN}`, '/admin/files/']) assert.equal((await G(p)).status, 60, p);
+    });
+    test('admin login via token creates a session bound to the certificate', async () => {
+      const own = cert(otherCert);
+      assert.equal((await G('/admin', own)).header.startsWith('11 '), true);
+      assert.equal((await G('/admin?bad-token-value-123', own)).header.startsWith('11 '), true);
+      assert.equal((await G('/admin/files/', own)).header, '30 /admin');
+      const ok = await G(`/admin?${TOKEN}`, own);
+      assert.equal(ok.header, '30 /admin/');
       const dash = await A('/');
       assert.equal(dash.status, 20);
-      assert.match(dash.body.toString(), new RegExp(`=> /admin/s/${sid}/files/`));
-      assert.equal((await G('/admin/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/')).header, '30 /admin');
+      const body = dash.body.toString();
+      assert.match(body, /=> \/admin\/files\//);
+      assert.ok(!/\/admin\/s\//.test(body), 'no session id scheme in URLs');
+      assert.match(body, /\/admin\/logout/);
+      // Another certificate does not inherit the session.
+      const other = cert(thirdCert);
+      assert.equal((await G('/admin/', other)).header.startsWith('11 '), true);
+      assert.equal((await G('/admin/files/', other)).header, '30 /admin');
+      // The old /admin/s/<id>/ scheme is gone.
+      assert.equal((await G('/admin/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/', other)).header, '30 /admin');
     });
-
     test('admin with certificate needs no login', async () => {
       const r = await G('/admin', cert(adminCert));
       assert.equal(r.status, 20);
@@ -275,8 +285,8 @@ for (const mode of ['normal', 'proxy'] as const) {
 
     test('admin file management flow', async () => {
       assert.equal((await A('/do/mkdir/')).header.startsWith('10 '), true);
-      assert.equal((await A('/do/mkdir/', 'docs')).header, `30 /admin/s/${sid}/files/docs?done-mkdir`);
-      assert.equal((await A('/do/mkfile/docs', 'note.gmi')).header, `30 /admin/s/${sid}/raw/docs/note.gmi?done-mkfile`);
+      assert.equal((await A('/do/mkdir/', 'docs')).header, `30 /admin/files/docs?done-mkdir`);
+      assert.equal((await A('/do/mkfile/docs', 'note.gmi')).header, `30 /admin/raw/docs/note.gmi?done-mkfile`);
       assert.equal((await A('/do/write/docs/note.gmi', 'hello%5Cnworld')).status, 30);
       assert.equal(read('docs/note.gmi').toString(), 'hello\nworld');
       assert.equal((await A('/do/append/docs/note.gmi', 'more')).status, 30);
@@ -292,7 +302,7 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.ok(!(await A('/raw/docs/note.gmi')).body.toString().includes('✔'));
       const rawRoot = (await A('/raw/')).body.toString();
       assert.match(rawRoot, /📁 docs\//);
-      assert.equal((await A('/raw/docs')).header, `30 /admin/s/${sid}/files/docs/`);
+      assert.equal((await A('/raw/docs')).header, `30 /admin/files/docs/`);
 
       const dl = await A('/dl/docs/note.gmi');
       assert.equal(dl.header, '20 text/gemini; charset=utf-8');
@@ -349,12 +359,14 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal((await A('/do/cdel/000000000000000000000000', 'yes')).status, 51);
     });
 
-    test('logout invalidates the session', async () => {
-      const s = sidOf((await G(`/admin?${TOKEN}`)).header)!;
-      assert.equal((await G(`/admin/s/${s}/logout`)).header, '30 /admin');
-      assert.equal((await G(`/admin/s/${s}/`)).header, '30 /admin');
+    test('logout revokes the session', async () => {
+      const own = cert(thirdCert);
+      assert.equal((await G(`/admin?${TOKEN}`, own)).header, '30 /admin/');
+      assert.equal((await G('/admin/', own)).status, 20);
+      assert.equal((await G('/admin/logout', own)).header, '30 /admin');
+      assert.equal((await G('/admin/', own)).header.startsWith('11 '), true);
+      assert.equal((await G('/admin/files/', own)).header, '30 /admin');
     });
-
     test('rate limit after repeated bad tokens, per real client address', async () => {
       let seen44 = false;
       const proxySrc = '192.0.2.99';
@@ -376,13 +388,19 @@ for (const mode of ['normal', 'proxy'] as const) {
       }
     });
 
-    test('server logs never contain the token or session ids', async () => {
-      await gemini({ ...conn(srv), url: `gemini://evil.example/admin/s/${sid}/?${TOKEN}` });
+    test('server logs never contain the token or certificate fingerprints', async () => {
+      await gemini({ ...conn(srv), ...cert(otherCert), url: `gemini://evil.example/admin/?${TOKEN}` });
+      await G(`/admin?${TOKEN}`, cert(otherCert));
       await new Promise((r) => setTimeout(r, 200));
-      const out = srv.output();
-      assert.ok(out.includes('Titan upload:'));
+      const out = srv.output().toLowerCase();
+      assert.ok(out.includes('titan upload:'));
+      assert.ok(out.includes('admin login (token)'));
       assert.ok(!out.includes(TOKEN), 'token leaked in logs');
-      assert.ok(sid.length === 43 && !out.includes(sid), 'session id leaked in logs');
+      for (const c of [adminCert, otherCert, thirdCert]) {
+        const hex = c.fp.replace(/:/g, '').toLowerCase();
+        assert.ok(!out.includes(hex) && !out.includes(c.fp.toLowerCase()), 'fingerprint leaked in logs');
+        assert.ok(!out.includes(hex.slice(0, 16)), 'fingerprint prefix leaked in logs');
+      }
       assert.ok(!out.includes('bad-token-value-123'));
       if (mode === 'proxy') assert.match(out, /198\.51\.100\./);
     });

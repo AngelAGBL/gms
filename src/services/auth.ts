@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type tls from 'tls';
+import { database } from '../config/database.ts';
 import { config, normalizeFingerprint } from '../config/server.ts';
 import {
   ADMIN_FAIL_WINDOW_MS,
@@ -96,48 +97,55 @@ export function resetRateLimits(): void {
   failures.clear();
 }
 
-// --- Sessions -----------------------------------------------------------------
-
-interface Session {
-  created: number;
-  last: number;
+// --- Sessions (MongoDB, bound to the client certificate fingerprint) -----------
+/**
+ * A token login stores one document per client certificate fingerprint. The
+ * document id is SHA-256 of the fingerprint (never the fingerprint itself), so
+ * the client needs no session id in the URL: the TLS certificate is the key.
+ * Re-entering the token with the same fingerprint replaces its session.
+ * All functions throw when MongoDB is unavailable; callers must fail closed.
+ */
+export function sessionKey(fingerprint: string): string {
+  return crypto.createHash('sha256').update(`gemfw-admin-session:v1:${fingerprint}`, 'utf-8').digest('hex');
 }
-const sessions = new Map<string, Session>();
-
-function pruneSessions(now: number): void {
-  for (const [sid, s] of sessions) {
-    if (now - s.last > ADMIN_SESSION_TTL_MS || now - s.created > ADMIN_SESSION_MAX_MS) {
-      sessions.delete(sid);
-    }
-  }
-}
-
-/** Creates a session id, or null when the session cap is reached. */
-export function createSession(now: number = Date.now()): string | null {
-  pruneSessions(now);
-  if (sessions.size >= ADMIN_MAX_SESSIONS) return null;
-  const sid = crypto.randomBytes(32).toString('base64url');
-  sessions.set(sid, { created: now, last: now });
-  return sid;
-}
-
-export function validateSession(sid: string, now: number = Date.now()): boolean {
-  pruneSessions(now);
-  // Look up by hashed key comparison would be overkill: ids are 256-bit random.
-  const s = sessions.get(sid);
-  if (!s) return false;
-  s.last = now;
+/** Creates (or renews) the session of `fingerprint`; false when the session cap is reached. */
+export async function createSession(fingerprint: string, now: number = Date.now()): Promise<boolean> {
+  const col = database.getAdminSessionsCollection();
+  const _id = sessionKey(fingerprint);
+  const at = new Date(now);
+  const live = { $gt: at };
+  // A fingerprint that already has a live session replaces it and does not count against the cap.
+  const existing = await col.findOne({ _id, expiresAt: live }, { projection: { _id: 1 } });
+  if (!existing && (await col.countDocuments({ expiresAt: live })) >= ADMIN_MAX_SESSIONS) return false;
+  await col.updateOne(
+    { _id },
+    { $set: { created: at, lastSeen: at, expiresAt: new Date(now + Math.min(ADMIN_SESSION_TTL_MS, ADMIN_SESSION_MAX_MS)) } },
+    { upsert: true }
+  );
   return true;
 }
-
-export function destroySession(sid: string): void {
-  sessions.delete(sid);
+/** True when `fingerprint` has a live session; extends its idle window (never past the 8 h maximum). */
+export async function validateSession(fingerprint: string, now: number = Date.now()): Promise<boolean> {
+  const at = new Date(now);
+  const res = await database.getAdminSessionsCollection().findOneAndUpdate(
+    { _id: sessionKey(fingerprint), expiresAt: { $gt: at }, created: { $gt: new Date(now - ADMIN_SESSION_MAX_MS) } },
+    [
+      {
+        $set: {
+          lastSeen: at,
+          expiresAt: { $min: [new Date(now + ADMIN_SESSION_TTL_MS), { $add: ['$created', ADMIN_SESSION_MAX_MS] }] },
+        },
+      },
+    ]
+  );
+  return res !== null;
 }
-
-export function resetSessions(): void {
-  sessions.clear();
+export async function destroySession(fingerprint: string): Promise<void> {
+  await database.getAdminSessionsCollection().deleteOne({ _id: sessionKey(fingerprint) });
 }
-
+export async function resetSessions(): Promise<void> {
+  await database.getAdminSessionsCollection().deleteMany({});
+}
 // --- Audit ring ---------------------------------------------------------------
 
 export interface AuditEntry {

@@ -14,6 +14,7 @@ import {
   createSession,
   destroySession,
   getAudit,
+  getCertFingerprint,
   recordFail,
   validateSession,
 } from '../services/auth.ts';
@@ -36,7 +37,6 @@ const VIEW_LIMIT = 64 * 1024;
 const VIEW_RAW_LIMIT = 1024 * 1024;
 const APPEND_MAX_EXISTING = 8 * 1024 * 1024;
 const COMMENTS_PER_PAGE = 20;
-const SID_RE = /^[A-Za-z0-9_-]{43}$/;
 const startedAt = Date.now();
 
 class InputError extends Error {}
@@ -132,7 +132,7 @@ interface Ctx {
   method: string;
   address: string;
   hostname: string;
-  sid: string | null;
+  fp: string | null;
 }
 
 /**
@@ -150,32 +150,33 @@ export async function handleAdmin(
 ): Promise<void> {
   if (!config.adminEnabled) return send(socket, StatusCode.NOT_FOUND, 'Not Found');
 
-  let rest = pathname.split('/').filter((p) => p).slice(1);
-  let sid: string | null = null;
-  if (rest[0] === 's') {
-    sid = rest[1] && SID_RE.test(rest[1]) ? rest[1] : '';
-    rest = rest.slice(2);
-  }
+  const rest = pathname.split('/').filter((p) => p).slice(1);
 
-  // 1. Authorized client certificate, 2. session id, 3. token login.
+  // 1. Authorized client certificate (no Mongo needed), 2. session bound to the
+  // certificate fingerprint, 3. token login that creates that session.
   const certAuth = authenticate({ socket });
   let method: string | null = null;
-  let base = '/admin';
+  const fp = getCertFingerprint(socket);
   if (certAuth.ok) {
     method = 'cert';
-  } else if (config.adminToken && sid && validateSession(sid)) {
-    method = 'token';
-    base = `/admin/s/${sid}`;
+  } else if (!fp) {
+    return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
+  } else if (config.adminToken) {
+    try {
+      if (await validateSession(fp)) method = 'token';
+    } catch (error) {
+      // Fail closed: without MongoDB a token session cannot be verified.
+      logger.error(`Admin session lookup failed: ${error}`);
+      return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions_db'));
+    }
   }
 
   if (!method) {
+    if (!fp) return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
     if (!config.adminToken) {
-      const certPresented = !certAuth.ok && certAuth.certPresented;
-      return certPresented
-        ? send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised')
-        : send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
+      return send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised');
     }
-    if (rest.length > 0 || sid !== null) return send(socket, StatusCode.REDIRECT_TEMPORARY, '/admin');
+    if (rest.length > 0) return send(socket, StatusCode.REDIRECT_TEMPORARY, '/admin');
     if (input === '') return send(socket, StatusCode.INPUT_SENSITIVE, t('p_login'));
     const wait = checkRate(clientAddress);
     if (wait > 0) return send(socket, StatusCode.SLOW_DOWN, String(wait));
@@ -191,13 +192,19 @@ export async function handleAdmin(
       logger.warn(`Admin login failed from ${clientAddress}`);
       return send(socket, StatusCode.INPUT_SENSITIVE, t('bad_token'));
     }
-    const newSid = createSession();
-    if (!newSid) return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions'));
+    let created: boolean;
+    try {
+      created = await createSession(fp);
+    } catch (error) {
+      logger.error(`Admin session create failed: ${error}`);
+      return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions_db'));
+    }
+    if (!created) return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_sessions'));
     logger.info(`Admin login (token) from ${clientAddress}`);
-    return send(socket, StatusCode.REDIRECT_TEMPORARY, `/admin/s/${newSid}/`);
+    return send(socket, StatusCode.REDIRECT_TEMPORARY, '/admin/');
   }
 
-  const ctx: Ctx = { socket, base, method, address: clientAddress, hostname, sid: base === '/admin' ? null : sid };
+  const ctx: Ctx = { socket, base: '/admin', method, address: clientAddress, hostname, fp };
   try {
     await route(ctx, rest, input);
   } catch (error) {
@@ -256,7 +263,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
-    ...(c.sid ? [`=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
+    ...(c.method === 'token' ? [`=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
   ];
 }
 /** Titles repeat on every page: "# <title>" and the access line. */
@@ -278,7 +285,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/log 🕘 ${t('log')}`,
         ...sec('sec_help'),
         `=> ${c.base}/help ❓ ${t('help')}`,
-        ...(c.sid ? ['', `=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
+        ...(c.method === 'token' ? ['', `=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
       ]);
     case 'files':
       return filesPage(c, decodeParts(tail), input);
@@ -299,7 +306,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
     case 'help':
       return helpPage(c);
     case 'logout':
-      if (c.sid) destroySession(c.sid);
+      if (c.method === 'token' && c.fp) await destroySession(c.fp);
       return send(c.socket, StatusCode.REDIRECT_TEMPORARY, '/admin');
     default:
       return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');

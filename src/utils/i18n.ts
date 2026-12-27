@@ -82,6 +82,7 @@ const DICT: Record<string, [string, string]> = {
   err_isdir: ['Es un directorio', 'Is a directory'],
   err_notempty: ['El directorio no está vacío', 'Directory is not empty'],
   err_io: ['Error de almacenamiento', 'Storage error'],
+  err_sessions_db: ['Sesiones no disponibles (sin MongoDB), intente más tarde', 'Sessions unavailable (MongoDB down), try again later'],
   err_sessions: ['Demasiadas sesiones activas', 'Too many active sessions'],
   comments_title: ['Comentarios (página {0} de {1}, total {2})', 'Comments (page {0} of {1}, total {2})'],
   no_comments: ['No hay comentarios.', 'No comments.'],

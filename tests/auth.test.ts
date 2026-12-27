@@ -2,10 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   authenticate, safeEqual, checkRate, recordFail, resetRateLimits,
-  createSession, validateSession, resetSessions, normalizeFingerprint,
+  normalizeFingerprint,
 } from '../src/services/auth.ts';
 import { parseFingerprints, parsePositiveInt } from '../src/config/server.ts';
-import { ADMIN_MAX_SESSIONS, ADMIN_SESSION_MAX_MS, ADMIN_SESSION_TTL_MS } from '../src/constants.ts';
 
 const FP = 'AB'.repeat(32);
 const fpColon = FP.match(/../g)!.join(':').toLowerCase();
@@ -66,22 +65,3 @@ test('rate limit', () => {
   assert.equal(checkRate('1.2.3.4', t + 61_000), 0);
 });
 
-test('sessions', () => {
-  resetSessions();
-  const t = 5_000_000;
-  const sid = createSession(t)!;
-  assert.ok(sid.length >= 43);
-  assert.equal(validateSession(sid, t + 1000), true);
-  assert.equal(validateSession('nope', t), false);
-  // sliding: still valid after repeated touches, but not after idle TTL
-  assert.equal(validateSession(sid, t + ADMIN_SESSION_TTL_MS - 1), true);
-  assert.equal(validateSession(sid, t + 2 * ADMIN_SESSION_TTL_MS), false);
-  // absolute max
-  const s2 = createSession(t)!;
-  for (let x = t; x < t + ADMIN_SESSION_MAX_MS; x += ADMIN_SESSION_TTL_MS - 1) validateSession(s2, x);
-  assert.equal(validateSession(s2, t + ADMIN_SESSION_MAX_MS + 1), false);
-  // cap
-  resetSessions();
-  for (let i = 0; i < ADMIN_MAX_SESSIONS; i++) assert.ok(createSession(t));
-  assert.equal(createSession(t), null);
-});
