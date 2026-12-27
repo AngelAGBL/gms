@@ -33,6 +33,7 @@ import {
 import { countComments, deleteCommentById, listAllComments } from '../services/comments.ts';
 
 const VIEW_LIMIT = 64 * 1024;
+const VIEW_RAW_LIMIT = 1024 * 1024;
 const APPEND_MAX_EXISTING = 8 * 1024 * 1024;
 const COMMENTS_PER_PAGE = 20;
 const SID_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -205,8 +206,6 @@ export async function handleAdmin(
   }
 }
 
-const TITAN_DEFAULT_PORT = 1965;
-const TITAN_MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel)$/;
 /** Suffix for redirects: the target page shows a result line for it. */
 const done = (action: string) => `?done-${action}`;
@@ -233,27 +232,6 @@ function icon(name: string, isDir: boolean): string {
   if (mime.startsWith('text/')) return '📄';
   if (mime.startsWith('image/')) return '🖼';
   return '📦';
-}
-/**
- * Builds a token-less `titan://` link for `rel` (a file path, not a directory),
- * or null when Titan is off or the host/path is not acceptable. Never carries
- * credentials: clients authenticate with their certificate or add `;token=` themselves.
- */
-function titanUrl(c: Ctx, rel: string, mime?: string): string | null {
-  if (!config.adminEnabled || rel === '' || !isAllowedDomain(c.hostname)) return null;
-  if (!/^[A-Za-z0-9.-]+$/.test(c.hostname)) return null;
-  try {
-    splitSafeSegments(rel);
-  } catch {
-    return null;
-  }
-  const port = config.port !== TITAN_DEFAULT_PORT ? `:${config.port}` : '';
-  const m = mime && TITAN_MIME_RE.test(mime) ? `;mime=${mime}` : '';
-  return `titan://${c.hostname}${port}/${enc(rel)}${m}`;
-}
-/** Titan link to create a new file inside directory `dir` (the client edits the name). */
-function titanUploadHere(c: Ctx, dir: string): string | null {
-  return titanUrl(c, join(dir, t('new_name')), 'text/gemini');
 }
 /** Links to every ancestor of `rel` (root included), for `files/` or `raw/` pages. */
 function breadcrumbs(c: Ctx, rel: string): string[] {
@@ -293,7 +271,6 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/files/ 📁 ${t('files')}`,
         `=> ${c.base}/raw/ 📝 ${t('raw_entry')}`,
         `=> ${c.base}/do/mkfile/ ➕ ${t('new_file')}`,
-        ...(titanUploadHere(c, '') ? [`=> ${titanUploadHere(c, '')} ⬆ ${t('upload_here')}`] : []),
         ...sec('sec_comments'),
         `=> ${c.base}/comments 💬 ${t('comments')}`,
         ...sec('sec_state'),
@@ -309,6 +286,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return rawPage(c, decodeParts(tail), input);
     case 'do':
       return doAction(c, tail[0], tail.slice(1), input);
+    case 'view':
+      return viewRaw(c, decodeParts(tail));
     case 'dl':
       return download(c, decodeParts(tail));
     case 'comments':
@@ -341,26 +320,23 @@ async function filesPage(c: Ctx, dir: string, input = '', rawEntry = false): Pro
     `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
     `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
   ];
-  const up = titanUploadHere(c, dir);
-  if (up) lines.push(`=> ${up} ⬆ ${t('upload_here')}`, t('upload_hint', t('new_name')));
   lines.push(...sec('sec_contents'), t('counts', dirs, entries.length - dirs), '');
   if (entries.length === 0) lines.push(t('empty_dir'));
   for (const e of entries) {
     const p = enc(join(dir, e.name));
     const name = L(e.name);
     if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/`);
-    else lines.push(`=> ${c.base}/raw/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
-    if (!e.isDir && isEditableText(e.name, e.size)) {
-      const tu = titanUrl(c, join(dir, e.name), getMimeType(e.name));
-      if (tu) lines.push(`=> ${tu} ✎ ${t('edit_titan')}: ${name}`);
+    else {
+      lines.push(`=> ${c.base}/raw/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
+      if (isViewable(e.name, e.size)) lines.push(`=> ${c.base}/view/${p} 👁 ${t('view_raw')}: ${name}`);
     }
   }
   lines.push(...navLinks(c));
   page(c.socket, lines);
 }
-/** Text files small enough to be edited as a whole through a Titan client. */
-function isEditableText(name: string, size: number): boolean {
-  return getMimeType(name).startsWith('text/') && size <= config.titanMaxSize;
+/** Text files small enough for the unprocessed `view/` page. */
+function isViewable(name: string, size: number): boolean {
+  return getMimeType(name).startsWith('text/') && size <= VIEW_RAW_LIMIT;
 }
 async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
   if (rel === '') return filesPage(c, '', input, true);
@@ -368,14 +344,12 @@ async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
   const p = enc(rel);
   const parent = parentOf(rel);
   if (!st) {
-    const tu = titanUrl(c, rel, getMimeType(rel));
     return page(c.socket, [
       ...head(c, L(t('missing', rel))),
       '',
       ...breadcrumbs(c, parent),
       ...sec('sec_actions'),
       `=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`,
-      ...(tu ? [`=> ${tu} ⬆ ${t('create_titan')}`, t('titan_note')] : []),
       ...navLinks(c),
     ]);
   }
@@ -399,20 +373,29 @@ async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
     lines.push(t('binary_or_big', VIEW_LIMIT));
   }
   lines.push(...sec('sec_actions'));
-  const tu = titanUrl(c, rel, getMimeType(rel));
-  if (tu) lines.push(`=> ${tu} ✎ ${isEditableText(rel, st.size) ? t('edit_titan') : t('replace_titan')}`, t('titan_note'));
   lines.push(
     `=> ${c.base}/do/write/${p} ✏ ${t('replace')}`,
     `=> ${c.base}/do/append/${p} ➕ ${t('append')}`,
     `=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`,
     `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`,
+    ...(isViewable(rel, st.size) ? [`=> ${c.base}/view/${p} 👁 ${t('view_raw')}`] : []),
     `=> ${c.base}/dl/${p} ⬇ ${t('download')}`,
     `=> /${p} 🌐 ${t('open_site')}`
   );
-  const up = titanUploadHere(c, parent);
-  if (up) lines.push(`=> ${up} ⬆ ${t('upload_here')}`);
   lines.push(...navLinks(c));
   page(c.socket, lines);
+}
+/** Unprocessed file content as text/plain (no gemtext interpretation). Control characters are stripped. */
+async function viewRaw(c: Ctx, rel: string): Promise<void> {
+  if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+  const st = await statEntry(rel);
+  if (!st) throw new FileError('NOT_FOUND');
+  if (st.isDir) throw new FileError('IS_DIR');
+  if (st.size > VIEW_RAW_LIMIT) return send(c.socket, StatusCode.BAD_REQUEST, t('binary_or_big', VIEW_RAW_LIMIT));
+  const { data } = await readFileLimited(rel, VIEW_RAW_LIMIT);
+  if (!isText(data)) return send(c.socket, StatusCode.BAD_REQUEST, t('binary_or_big', VIEW_RAW_LIMIT));
+  send(c.socket, StatusCode.SUCCESS, 'text/plain; charset=utf-8');
+  c.socket.write(data.toString('utf-8').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ''));
 }
 async function download(c: Ctx, rel: string): Promise<void> {
   if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
@@ -582,9 +565,6 @@ function helpPage(c: Ctx) {
     '```',
     '',
     t('help_status'),
-    ...sec('sec_links'),
-    t('help_links'),
-    t('help_links_token'),
     ...navLinks(c),
   ]);
 }
