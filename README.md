@@ -271,6 +271,25 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
 
 Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and session ids are never logged; uploads are size-limited, time-limited and capped at 4 concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/raw`. Uploads replace the target with a new file (mode 0644); `append` in `/admin` is not locked, so concurrent appends to the same file can lose one. With `PROXY=true` the client address (used for the token rate limit and the per-address cap) comes from the PROXY header, so only expose the port to your trusted proxy.
 
+## Local demo with podman
+
+The demo token is generated on your machine and passed only through the environment; nothing is committed.
+
+```bash
+export ADMIN_TOKEN=$(openssl rand -hex 24)   # this is the demo token; keep it out of git
+cp -r public /tmp/gemfw-public               # the demo writes here, so use a copy
+podman build -t gframew .
+podman network create gemfw-demo
+podman run -d --name gemfw-demo-mongo --network gemfw-demo --network-alias mongo -v gemfw-demo-mongo:/data/db docker.io/library/mongo
+podman run -d --name gemfw-demo --network gemfw-demo -p 1965:1965 -e DOMAINS=localhost \
+  -e ADMIN_TOKEN -v /tmp/gemfw-public:/app/public:z -v ./server.crt:/app/server.crt:z -v ./server.key:/app/server.key:z gframew
+echo "$ADMIN_TOKEN"                          # use it as token= in Titan or at the /admin prompt
+# Stop and clean up
+podman rm -f gemfw-demo gemfw-demo-mongo && podman network rm gemfw-demo && podman volume rm gemfw-demo-mongo
+```
+
+Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in `scripts/titan-client.ts`.
+
 ## Testing
 
 ```bash
