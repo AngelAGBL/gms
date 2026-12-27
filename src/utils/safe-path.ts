@@ -130,5 +130,5 @@ export function encodePathForUrl(rel: string): string {
 
 /** Strips control characters so text is safe on a single gemtext line. */
 export function sanitizeLabel(text: string): string {
-  return text.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g, ' ').trim();
+  return text.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ').trim();
 }

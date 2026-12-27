@@ -31,13 +31,14 @@ export async function handleRequest(
 
     if (hostname.length > MAX_HOSTNAME_LENGTH) {
       socket.write(`${StatusCode.BAD_REQUEST} Bad Request: Hostname too long\r\n`);
-      logger.error(`Rejected hostname (too long): ${url}`);
+      logger.error(`Rejected hostname (too long): ${hostname.slice(0, 64)}`);
       return;
     }
 
     if (!isAllowedDomain(hostname)) {
       socket.write(`${StatusCode.PROXY_REQUEST_REFUSED} Proxy request refused\r\n`);
-      logger.error(`Rejected domain: ${url}`);
+      // Host only: the path and query may carry admin tokens or session ids.
+      logger.error(`Rejected domain: ${hostname}`);
       return;
     }
 

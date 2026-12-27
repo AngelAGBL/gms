@@ -29,7 +29,7 @@ test('parameter problems', () => {
   bad('titan://localhost/x;size=1;size=2');
   bad('titan://localhost/x;size=1;foo=bar');
   bad('titan://localhost/x;size=1;mime=nope');
-  bad('titan://localhost/x;size=1;token=a%20b');
+  bad('titan://localhost/x;size=1;token=a%zz');
   bad('titan://localhost/x;size=1;token=');
   bad('titan://localhost/x;size=1;;');
   bad('titan://localhost/x;size=1;novalue');
@@ -58,4 +58,10 @@ test('path tricks decode into rejected or safe values', () => {
   bad('titan://localhost/a%5cb;size=1');
   const plus = parseTitanLine('titan://localhost/%2Bname;size=1');
   assert.ok(plus.ok && plus.request.rel === '+name');
+});
+
+test('token is percent-decoded', () => {
+  const r = parseTitanLine('titan://localhost/x;size=1;token=a%2Bb%2F%3D');
+  assert.ok(r.ok);
+  assert.equal(r.request.token, 'a+b/=');
 });

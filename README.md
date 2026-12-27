@@ -227,7 +227,7 @@ The `compose.yml` file defines:
 
 Titan (`titan://`, same port as Gemini) uploads or replaces files in `public/`.
 Request: `titan://host/path;mime=TYPE;size=N;token=TOKEN` + CRLF, followed by exactly `N` bytes.
-`size` is required; `mime` and `token` are optional (`mime` is informational: the served type comes from the extension).
+`size` is required; `mime` and `token` are optional (percent-encode special characters in the token, e.g. `+` as `%2B`) (`mime` is informational: the served type comes from the extension).
 Intermediate directories are created. Files are written to a temporary file and renamed, so a failed upload never leaves a partial file.
 It also works with `PROXY=true`.
 

@@ -6,6 +6,7 @@ import { database } from './config/database.ts';
 import { TLS_OPTIONS } from './protocol/tls.ts';
 import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
 import { registerUserHelpers } from './templates/handlebars.ts';
+import { sweepTempFiles } from './services/files.ts';
 import { loadMatchers } from './runtime/matchers.ts';
 
 await database.connect();
@@ -29,6 +30,8 @@ const server = config.proxyEnabled
     );
 
 server.listen(config.port);
+const swept = await sweepTempFiles();
+if (swept > 0) logger.info(`Removed ${swept} orphaned Titan temp file(s)`);
 logger.info(
   `🚀 Gemini server started on port ${config.port} (PROXY: ${
     config.proxyEnabled ? 'enabled' : 'disabled'

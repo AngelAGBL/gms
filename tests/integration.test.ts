@@ -349,7 +349,9 @@ for (const mode of ['normal', 'proxy'] as const) {
       }
     });
 
-    test('server logs never contain the token or session ids', () => {
+    test('server logs never contain the token or session ids', async () => {
+      await gemini({ ...conn(srv), url: `gemini://evil.example/admin/s/${sid}/?${TOKEN}` });
+      await new Promise((r) => setTimeout(r, 200));
       const out = srv.output();
       assert.ok(out.includes('Titan upload:'));
       assert.ok(!out.includes(TOKEN), 'token leaked in logs');

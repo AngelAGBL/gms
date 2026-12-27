@@ -23,7 +23,8 @@ const TITAN_LINE =
   /^titan:\/\/([^/?#;:]+)(?::(\d{1,5}))?(\/[^?#;]*)((?:;[^;?#]*)*)$/;
 const SIZE_RE = /^(0|[1-9]\d{0,15})$/;
 const MIME_RE = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/;
-const TOKEN_RE = /^[A-Za-z0-9._~-]{1,256}$/;
+// Percent-encoded so tokens with `+/=;` etc. can be sent; decoded below.
+const TOKEN_RE = /^[A-Za-z0-9._~%-]{1,768}$/;
 
 /**
  * Strictly parses a Titan request line (without CRLF). Does not use `new URL`
@@ -76,7 +77,12 @@ export function parseTitanLine(line: string): TitanParseResult {
         mime = value;
       } else if (key === 'token') {
         if (!TOKEN_RE.test(value)) return { ok: false, error: 'Invalid token format' };
-        token = value;
+        try {
+          token = decodeURIComponent(value);
+        } catch {
+          return { ok: false, error: 'Invalid token format' };
+        }
+        if (token.length > 256) return { ok: false, error: 'Invalid token format' };
       } else {
         return { ok: false, error: 'Unknown parameter' };
       }
@@ -228,6 +234,13 @@ export async function handleTitan(
       cleanupTimers();
       try {
         await write.fh.sync();
+      } catch (error) {
+        pending = null;
+        await abortWrite(write);
+        logger.error(`Titan sync failed: ${error}`);
+        return reply(StatusCode.TEMPORARY_FAILURE, 'Storage error');
+      }
+      try {
         pending = null;
         await commitWrite(write);
       } catch (error) {

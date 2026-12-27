@@ -59,4 +59,5 @@ test('depth and length limits', async () => {
 test('helpers', () => {
   assert.equal(mod.encodePathForUrl('a b/ü?#'), 'a%20b/%C3%BC%3F%23');
   assert.equal(mod.sanitizeLabel('a\r\nb'), 'a  b');
+  assert.equal(mod.sanitizeLabel('a\u202Eb'), 'a b');
 });

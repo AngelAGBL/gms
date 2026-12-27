@@ -304,6 +304,29 @@ export async function moveEntry(fromRel: string, toRel: string): Promise<void> {
   }
 }
 
+/** Removes orphaned temp files left by a crash. Best effort, bounded walk. */
+export async function sweepTempFiles(): Promise<number> {
+  let removed = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > MAX_DEPTH + 2) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(p, depth + 1);
+      else if (e.isFile() && e.name.startsWith(TMP_PREFIX)) {
+        if (await fs.unlink(p).then(() => true, () => false)) removed++;
+      }
+    }
+  };
+  await walk(PUBLIC_ROOT, 0);
+  return removed;
+}
 /** Counts regular files and bytes under public/ (bounded walk, no symlinks). */
 export async function sitePublicStats(): Promise<{ files: number; bytes: number }> {
   let files = 0;
