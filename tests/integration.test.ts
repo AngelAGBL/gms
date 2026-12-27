@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { titan, gemini, type ConnectOptions } from '../scripts/titan-client.ts';
+import { titan, gemini, exchange, type ConnectOptions } from '../scripts/titan-client.ts';
 
 const MONGO = process.env.TEST_MONGO_URL;
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -215,8 +215,19 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.deepEqual(tmpLeft(), []);
     });
 
+    test('titan per-address concurrency cap answers 44 while slots are held', async () => {
+      const same = { ...conn(srv), proxySrc: '198.51.100.250' };
+      const stalled = (name: string) =>
+        titan({ ...same, path: `/${name}.txt`, data: Buffer.from('x'), declaredSize: 100, token: TOKEN });
+      const held = [stalled('c1'), stalled('c2')];
+      await new Promise((r) => setTimeout(r, 400));
+      const third = await stalled('c3');
+      assert.equal(third.status, 44);
+      assert.deepEqual((await Promise.all(held)).map((r) => r.status), [40, 40]);
+      assert.deepEqual(tmpLeft(), []);
+    });
     test('titan malformed requests', async () => {
-      assert.equal((await titan({ ...conn(srv), path: '/m.txt;size=zz', data: Buffer.alloc(0), token: TOKEN })).status, 59);
+      assert.equal((await exchange(conn(srv), `titan://localhost:${srv.port}/m.txt;size=zz;token=${TOKEN}\r\n`)).status, 59);
     });
 
     test('titan traversal, symlink, reserved and directory targets are blocked', async () => {

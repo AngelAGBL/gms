@@ -96,6 +96,9 @@ export function parseTitanLine(line: string): TitanParseResult {
 }
 
 let activeUploads = 0;
+/** Max concurrent uploads per client address, so one client cannot hold every slot. */
+const MAX_UPLOADS_PER_ADDRESS = 2;
+const uploadsByAddress = new Map<string, number>();
 
 /**
  * Handles a Titan upload. `initial` holds body bytes that arrived together
@@ -118,6 +121,9 @@ export async function handleTitan(
     if (slotHeld) {
       slotHeld = false;
       activeUploads--;
+      const n = (uploadsByAddress.get(clientAddress) ?? 1) - 1;
+      if (n <= 0) uploadsByAddress.delete(clientAddress);
+      else uploadsByAddress.set(clientAddress, n);
     }
   };
 
@@ -203,8 +209,11 @@ export async function handleTitan(
       return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
     }
 
-    if (activeUploads >= MAX_TITAN_CONCURRENT) return reply(StatusCode.SLOW_DOWN, '5');
+    if (activeUploads >= MAX_TITAN_CONCURRENT || (uploadsByAddress.get(clientAddress) ?? 0) >= MAX_UPLOADS_PER_ADDRESS) {
+      return reply(StatusCode.SLOW_DOWN, '5');
+    }
     activeUploads++;
+    uploadsByAddress.set(clientAddress, (uploadsByAddress.get(clientAddress) ?? 0) + 1);
     slotHeld = true;
     socket.once('close', release);
 

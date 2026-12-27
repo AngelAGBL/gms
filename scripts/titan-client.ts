@@ -118,10 +118,12 @@ export interface TitanOptions extends ConnectOptions {
 
 export function titanLine(o: TitanOptions): string {
   const size = o.declaredSize ?? o.data.length;
-  let line = `titan://${o.host}:${o.port}${o.path}`;
+  // Encode characters that would break the line (`;`, `?`, spaces, UTF-8...); existing %XX escapes are kept.
+  const encPath = o.path.replace(/[^A-Za-z0-9._~%\/-]/g, (c) => encodeURIComponent(c));
+  let line = `titan://${o.host}:${o.port}${encPath}`;
   if (o.mime) line += `;mime=${o.mime}`;
   line += `;size=${size}`;
-  if (o.token) line += `;token=${o.token}`;
+  if (o.token) line += `;token=${encodeURIComponent(o.token)}`;
   return line + '\r\n';
 }
 

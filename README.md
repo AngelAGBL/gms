@@ -269,7 +269,7 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
 - `/admin` takes priority over any `public/admin` content.
 
-Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and session ids are never logged; uploads are size-limited, time-limited and capped at 4 concurrent.
+Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and session ids are never logged; uploads are size-limited, time-limited and capped at 4 concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/raw`. Uploads replace the target with a new file (mode 0644); `append` in `/admin` is not locked, so concurrent appends to the same file can lose one. With `PROXY=true` the client address (used for the token rate limit and the per-address cap) comes from the PROXY header, so only expose the port to your trusted proxy.
 
 ## Testing
 

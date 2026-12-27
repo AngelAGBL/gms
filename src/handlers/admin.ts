@@ -76,7 +76,7 @@ const L = (s: string) => sanitizeLabel(s);
 /** Neutralizes lines that would toggle preformatting inside a ``` block. */
 function fenceSafe(text: string): string {
   return text
-    .replace(/\r/g, '')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
     .split('\n')
     .map((l) => (l.startsWith('```') ? ' ' + l : l))
     .join('\n');
@@ -472,7 +472,7 @@ function helpPage(c: Ctx) {
     '```',
     t('help_raw'),
     '```',
-    `{ printf 'titan://${host}/dir/file.gmi;mime=text/gemini;size=%s;token=$TITAN_TOKEN\\r\\n' "$(wc -c < file.gmi)"; cat file.gmi; } | openssl s_client -quiet -connect ${host}:${port}`,
+    `{ printf 'titan://${host}/dir/file.gmi;mime=text/gemini;size=%s;token=%s\\r\\n' "$(wc -c < file.gmi)" "$TITAN_TOKEN"; cat file.gmi; } | openssl s_client -quiet -connect ${host}:${port}`,
     '```',
     '',
     t('help_status'),
