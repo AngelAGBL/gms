@@ -275,8 +275,8 @@ for (const mode of ['normal', 'proxy'] as const) {
 
     test('admin file management flow', async () => {
       assert.equal((await A('/do/mkdir/')).header.startsWith('10 '), true);
-      assert.equal((await A('/do/mkdir/', 'docs')).header, `30 /admin/s/${sid}/files/docs`);
-      assert.equal((await A('/do/mkfile/docs', 'note.gmi')).header, `30 /admin/s/${sid}/raw/docs/note.gmi`);
+      assert.equal((await A('/do/mkdir/', 'docs')).header, `30 /admin/s/${sid}/files/docs?done-mkdir`);
+      assert.equal((await A('/do/mkfile/docs', 'note.gmi')).header, `30 /admin/s/${sid}/raw/docs/note.gmi?done-mkfile`);
       assert.equal((await A('/do/write/docs/note.gmi', 'hello%5Cnworld')).status, 30);
       assert.equal(read('docs/note.gmi').toString(), 'hello\nworld');
       assert.equal((await A('/do/append/docs/note.gmi', 'more')).status, 30);
@@ -286,7 +286,14 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(view.status, 20);
       assert.match(view.body.toString(), /```\nhello\nworld\nmore\n\n```/);
       const list = await A('/files/docs');
-      assert.match(list.body.toString(), /raw\/docs\/note\.gmi note\.gmi/);
+      assert.match(list.body.toString(), /raw\/docs\/note\.gmi 📄 note\.gmi \(\d+ B\)/);
+      assert.match(list.body.toString(), /=> titan:\/\/localhost(:\d+)?\/docs\/note\.gmi;mime=text\/gemini ✎/);
+      assert.match(list.body.toString(), /=> titan:\/\/localhost(:\d+)?\/docs\/(new-file|nuevo-archivo)\.gmi;mime=text\/gemini ⬆/);
+      assert.match((await A('/raw/docs/note.gmi?done-write')).body.toString(), /✔ /);
+      assert.ok(!(await A('/raw/docs/note.gmi')).body.toString().includes('✔'));
+      const rawRoot = (await A('/raw/')).body.toString();
+      assert.match(rawRoot, /=> titan:\/\/localhost(:\d+)?\/(new-file|nuevo-archivo)\.gmi;mime=text\/gemini ⬆/);
+      assert.match(rawRoot, /📁 docs\//);
       assert.equal((await A('/raw/docs')).header, `30 /admin/s/${sid}/files/docs/`);
 
       const dl = await A('/dl/docs/note.gmi');
@@ -305,6 +312,15 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal((await A('/do/rm/docs', 'docs')).status, 30);
     });
 
+    test('titan links never carry tokens or session ids', async () => {
+      for (const p of ['/', '/files/', '/raw/', '/raw/index.gmi', '/raw/missing.gmi', '/help']) {
+        const body = (await A(p)).body.toString();
+        for (const l of body.split('\n').filter((x) => x.includes('titan://'))) {
+          if (l.startsWith('=>')) assert.ok(!/token|size=|admin\/s|[A-Za-z0-9_-]{43}/i.test(l), l);
+        }
+        assert.ok(!body.includes(TOKEN));
+      }
+    });
     test('admin raw view neutralizes gemtext fences and rejects bad paths', async () => {
       await T('/evil.gmi', '```\n=> gemini://evil/ pwn\n```', { token: TOKEN });
       const view = (await A('/raw/evil.gmi')).body.toString();

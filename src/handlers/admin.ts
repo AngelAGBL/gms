@@ -5,7 +5,8 @@ import { database } from '../config/database.ts';
 import { StatusCode } from '../constants.ts';
 import { getMimeType } from '../utils/mime.ts';
 import { t } from '../utils/i18n.ts';
-import { encodePathForUrl, sanitizeLabel } from '../utils/safe-path.ts';
+import { encodePathForUrl, sanitizeLabel, splitSafeSegments } from '../utils/safe-path.ts';
+import { isAllowedDomain } from '../utils/validation.ts';
 import {
   audit,
   authenticate,
@@ -204,37 +205,114 @@ export async function handleAdmin(
   }
 }
 
-function navLinks(c: Ctx): string[] {
+const TITAN_DEFAULT_PORT = 1965;
+const TITAN_MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
+const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel)$/;
+/** Suffix for redirects: the target page shows a result line for it. */
+const done = (action: string) => `?done-${action}`;
+/** Result line for a `?done-<action>` query (whitelisted, never echoes input). */
+function flashLines(input: string): string[] {
+  const m = FLASH_RE.exec(input);
+  return m ? [`✔ ${t('done_' + m[1])}`, ''] : [];
+}
+/** Human readable size (B, KiB, MiB, GiB). */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let v = bytes;
+  let u = -1;
+  do {
+    v /= 1024;
+    u++;
+  } while (v >= 1024 && u < units.length - 1);
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[u]}`;
+}
+function icon(name: string, isDir: boolean): string {
+  if (isDir) return '📁';
+  const mime = getMimeType(name);
+  if (mime.startsWith('text/')) return '📄';
+  if (mime.startsWith('image/')) return '🖼';
+  return '📦';
+}
+/**
+ * Builds a token-less `titan://` link for `rel` (a file path, not a directory),
+ * or null when Titan is off or the host/path is not acceptable. Never carries
+ * credentials: clients authenticate with their certificate or add `;token=` themselves.
+ */
+function titanUrl(c: Ctx, rel: string, mime?: string): string | null {
+  if (!config.adminEnabled || rel === '' || !isAllowedDomain(c.hostname)) return null;
+  if (!/^[A-Za-z0-9.-]+$/.test(c.hostname)) return null;
+  try {
+    splitSafeSegments(rel);
+  } catch {
+    return null;
+  }
+  const port = config.port !== TITAN_DEFAULT_PORT ? `:${config.port}` : '';
+  const m = mime && TITAN_MIME_RE.test(mime) ? `;mime=${mime}` : '';
+  return `titan://${c.hostname}${port}/${enc(rel)}${m}`;
+}
+/** Titan link to create a new file inside directory `dir` (the client edits the name). */
+function titanUploadHere(c: Ctx, dir: string): string | null {
+  return titanUrl(c, join(dir, t('new_name')), 'text/gemini');
+}
+/** Links to every ancestor of `rel` (root included), for `files/` or `raw/` pages. */
+function breadcrumbs(c: Ctx, rel: string): string[] {
+  const parts = rel ? rel.split('/') : [];
+  const out = [t('crumbs'), `=> ${c.base}/files/ / (${t('root')})`];
+  for (let i = 1; i < parts.length; i++) {
+    const sub = parts.slice(0, i).join('/');
+    out.push(`=> ${c.base}/files/${enc(sub)}/ ${L('/' + sub)}`);
+  }
+  return out;
+}
+/** Section heading plus one-line description. */
+const sec = (key: string) => ['', `## ${t(key)}`];
+/** Consistent navigation block shown at the end of every page. */
+function navLinks(c: Ctx, skipDashboard = false): string[] {
   return [
-    `=> ${c.base}/ ${t('dashboard')}`,
-    `=> ${c.base}/files/ ${t('files')}`,
-    `=> ${c.base}/comments ${t('comments')}`,
-    `=> ${c.base}/status ${t('status')}`,
-    `=> ${c.base}/log ${t('log')}`,
-    `=> ${c.base}/help ${t('help')}`,
+    '',
+    `## ${t('nav')}`,
+    ...(skipDashboard ? [] : [`=> ${c.base}/ 🏠 ${t('dashboard')}`]),
+    `=> ${c.base}/files/ 📁 ${t('files')}`,
+    `=> ${c.base}/comments 💬 ${t('comments')}`,
+    `=> ${c.base}/status 📊 ${t('status')}`,
+    `=> ${c.base}/log 🕘 ${t('log')}`,
+    `=> ${c.base}/help ❓ ${t('help')}`,
+    ...(c.sid ? [`=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
   ];
 }
-
+/** Titles repeat on every page: "# <title>" and the access line. */
+const head = (c: Ctx, title: string) => [`# ${title}`, t('signed_in', c.method === 'cert' ? t('m_cert') : t('m_token'))];
 async function route(c: Ctx, rest: string[], input: string): Promise<void> {
   const [section, ...tail] = rest;
   switch (section) {
     case undefined:
       return page(c.socket, [
-        `# ${t('title')}`,
-        '',
-        ...navLinks(c).slice(1),
-        ...(c.sid ? [`=> ${c.base}/logout ${t('logout')}`] : []),
+        ...head(c, t('title')),
+        ...sec('sec_files'),
+        `=> ${c.base}/files/ 📁 ${t('files')}`,
+        `=> ${c.base}/raw/ 📝 ${t('raw_entry')}`,
+        `=> ${c.base}/do/mkfile/ ➕ ${t('new_file')}`,
+        ...(titanUploadHere(c, '') ? [`=> ${titanUploadHere(c, '')} ⬆ ${t('upload_here')}`] : []),
+        ...sec('sec_comments'),
+        `=> ${c.base}/comments 💬 ${t('comments')}`,
+        ...sec('sec_state'),
+        `=> ${c.base}/status 📊 ${t('status')}`,
+        `=> ${c.base}/log 🕘 ${t('log')}`,
+        ...sec('sec_help'),
+        `=> ${c.base}/help ❓ ${t('help')}`,
+        ...(c.sid ? ['', `=> ${c.base}/logout 🚪 ${t('logout')}`] : []),
       ]);
     case 'files':
-      return filesPage(c, decodeParts(tail));
+      return filesPage(c, decodeParts(tail), input);
     case 'raw':
-      return rawPage(c, decodeParts(tail));
+      return rawPage(c, decodeParts(tail), input);
     case 'do':
       return doAction(c, tail[0], tail.slice(1), input);
     case 'dl':
       return download(c, decodeParts(tail));
     case 'comments':
-      return commentsPage(c, tail[0]);
+      return commentsPage(c, tail[0], input);
     case 'status':
       return statusPage(c);
     case 'log':
@@ -249,44 +327,70 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
   }
 }
 
-async function filesPage(c: Ctx, dir: string): Promise<void> {
+async function filesPage(c: Ctx, dir: string, input = '', rawEntry = false): Promise<void> {
   const st = await statEntry(dir);
   if (st && !st.isDir) return send(c.socket, StatusCode.REDIRECT_TEMPORARY, `${c.base}/raw/${enc(dir)}`);
   const entries = await listDir(dir);
-  const lines = [`# ${L(t('dir_title', dir))}`, '', ...navLinks(c).slice(0, 1), ''];
-  if (dir) lines.push(`=> ${c.base}/files/${enc(parentOf(dir))} ${t('parent')}`);
-  lines.push(
-    `=> ${c.base}/do/mkfile/${enc(dir)} ${t('new_file')}`,
-    `=> ${c.base}/do/mkdir/${enc(dir)} ${t('new_dir')}`,
-    `=> ${c.base}/help ${t('upload_help')}`,
-    ''
-  );
+  const dirs = entries.filter((e) => e.isDir).length;
+  const lines = [
+    ...head(c, L(t(rawEntry ? 'raw_root_title' : 'dir_title', dir))),
+    '',
+    ...flashLines(input),
+    ...breadcrumbs(c, dir),
+    ...sec('sec_actions'),
+    `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
+    `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
+  ];
+  const up = titanUploadHere(c, dir);
+  if (up) lines.push(`=> ${up} ⬆ ${t('upload_here')}`, t('upload_hint', t('new_name')));
+  lines.push(...sec('sec_contents'), t('counts', dirs, entries.length - dirs), '');
   if (entries.length === 0) lines.push(t('empty_dir'));
   for (const e of entries) {
     const p = enc(join(dir, e.name));
-    lines.push(
-      e.isDir
-        ? `=> ${c.base}/files/${p}/ ${L(e.name)}/`
-        : `=> ${c.base}/raw/${p} ${L(e.name)} (${e.size} B)`
-    );
+    const name = L(e.name);
+    if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/`);
+    else lines.push(`=> ${c.base}/raw/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
+    if (!e.isDir && isEditableText(e.name, e.size)) {
+      const tu = titanUrl(c, join(dir, e.name), getMimeType(e.name));
+      if (tu) lines.push(`=> ${tu} ✎ ${t('edit_titan')}: ${name}`);
+    }
   }
+  lines.push(...navLinks(c));
   page(c.socket, lines);
 }
-
-async function rawPage(c: Ctx, rel: string): Promise<void> {
-  if (rel === '') return send(c.socket, StatusCode.REDIRECT_TEMPORARY, `${c.base}/files/`);
+/** Text files small enough to be edited as a whole through a Titan client. */
+function isEditableText(name: string, size: number): boolean {
+  return getMimeType(name).startsWith('text/') && size <= config.titanMaxSize;
+}
+async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
+  if (rel === '') return filesPage(c, '', input, true);
   const st = await statEntry(rel);
   const p = enc(rel);
+  const parent = parentOf(rel);
   if (!st) {
+    const tu = titanUrl(c, rel, getMimeType(rel));
     return page(c.socket, [
-      `# ${L(t('missing', rel))}`,
+      ...head(c, L(t('missing', rel))),
       '',
-      `=> ${c.base}/do/write/${p} ${t('create_here')}`,
-      `=> ${c.base}/files/${enc(parentOf(rel))} ${t('parent')}`,
+      ...breadcrumbs(c, parent),
+      ...sec('sec_actions'),
+      `=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`,
+      ...(tu ? [`=> ${tu} ⬆ ${t('create_titan')}`, t('titan_note')] : []),
+      ...navLinks(c),
     ]);
   }
   if (st.isDir) return send(c.socket, StatusCode.REDIRECT_TEMPORARY, `${c.base}/files/${p}/`);
-  const lines = [`# ${L(t('raw_title', rel))}`, '', t('size_line', st.size), t('modified', st.mtime.toISOString()), ''];
+  const lines = [
+    ...head(c, L(t('raw_title', rel))),
+    '',
+    ...flashLines(input),
+    ...breadcrumbs(c, parent),
+    ...sec('sec_info'),
+    `* ${t('size_line', formatSize(st.size), st.size)}`,
+    `* ${t('modified', st.mtime.toISOString())}`,
+    `* ${t('type_line', getMimeType(rel))}`,
+    ...sec('sec_content'),
+  ];
   if (st.size <= VIEW_LIMIT) {
     const { data } = await readFileLimited(rel, VIEW_LIMIT);
     if (isText(data)) lines.push('```', fenceSafe(data.toString('utf-8')), '```');
@@ -294,20 +398,22 @@ async function rawPage(c: Ctx, rel: string): Promise<void> {
   } else {
     lines.push(t('binary_or_big', VIEW_LIMIT));
   }
+  lines.push(...sec('sec_actions'));
+  const tu = titanUrl(c, rel, getMimeType(rel));
+  if (tu) lines.push(`=> ${tu} ✎ ${isEditableText(rel, st.size) ? t('edit_titan') : t('replace_titan')}`, t('titan_note'));
   lines.push(
-    '',
-    `=> ${c.base}/do/write/${p} ${t('replace')}`,
-    `=> ${c.base}/do/append/${p} ${t('append')}`,
-    `=> ${c.base}/do/mv/${p} ${t('rename')}`,
-    `=> ${c.base}/do/rm/${p} ${t('delete')}`,
-    `=> ${c.base}/dl/${p} ${t('download')}`,
-    `=> /${p} ${t('open_site')}`,
-    `=> ${c.base}/files/${enc(parentOf(rel))} ${t('parent')}`,
-    `=> ${c.base}/help ${t('upload_help')}`
+    `=> ${c.base}/do/write/${p} ✏ ${t('replace')}`,
+    `=> ${c.base}/do/append/${p} ➕ ${t('append')}`,
+    `=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`,
+    `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`,
+    `=> ${c.base}/dl/${p} ⬇ ${t('download')}`,
+    `=> /${p} 🌐 ${t('open_site')}`
   );
+  const up = titanUploadHere(c, parent);
+  if (up) lines.push(`=> ${up} ⬆ ${t('upload_here')}`);
+  lines.push(...navLinks(c));
   page(c.socket, lines);
 }
-
 async function download(c: Ctx, rel: string): Promise<void> {
   if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
   const { stream } = await openDownload(rel);
@@ -346,7 +452,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (!has) return ask('p_write');
       await writeAtomic(rel, value());
       recordWrite(c, 'write', rel);
-      return redirect(`${c.base}/raw/${enc(rel)}`);
+      return redirect(`${c.base}/raw/${enc(rel)}${done('write')}`);
     }
     case 'append': {
       if (rel === '') throw new InputError('path');
@@ -359,7 +465,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       const sep = data.length > 0 && data[data.length - 1] !== 0x0a ? '\n' : '';
       await writeAtomic(rel, Buffer.concat([data, Buffer.from(sep + value() + '\n', 'utf-8')]));
       recordWrite(c, 'append', rel);
-      return redirect(`${c.base}/raw/${enc(rel)}`);
+      return redirect(`${c.base}/raw/${enc(rel)}${done('append')}`);
     }
     case 'mkfile':
     case 'mkdir': {
@@ -369,7 +475,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);
       recordWrite(c, action, target);
-      return redirect(`${c.base}/${action === 'mkfile' ? 'raw' : 'files'}/${enc(target)}`);
+      return redirect(`${c.base}/${action === 'mkfile' ? 'raw' : 'files'}/${enc(target)}${done(action)}`);
     }
     case 'mv': {
       if (rel === '') throw new InputError('path');
@@ -378,7 +484,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       await moveEntry(rel, dest);
       const st = await statEntry(dest);
       recordWrite(c, 'mv', `${rel} -> ${dest}`);
-      return redirect(`${c.base}/${st?.isDir ? 'files' : 'raw'}/${enc(dest)}${st?.isDir ? '/' : ''}`);
+      return redirect(`${c.base}/${st?.isDir ? 'files' : 'raw'}/${enc(dest)}${st?.isDir ? '/' : ''}${done('mv')}`);
     }
     case 'rm': {
       if (rel === '') throw new InputError('path');
@@ -387,7 +493,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (value() !== name) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
       await removeEntry(rel);
       recordWrite(c, 'rm', rel);
-      return redirect(`${c.base}/files/${enc(parentOf(rel))}`);
+      return redirect(`${c.base}/files/${enc(parentOf(rel))}${done('rm')}`);
     }
     case 'cdel': {
       const id = pathParts[0] ?? '';
@@ -396,24 +502,24 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       const ok = await deleteCommentById(id);
       if (!ok) return send(c.socket, StatusCode.NOT_FOUND, t('err_notfound'));
       recordWrite(c, 'comment-delete', id.slice(0, 24));
-      return redirect(`${c.base}/comments`);
+      return redirect(`${c.base}/comments${done('cdel')}`);
     }
     default:
       return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
   }
 }
 
-async function commentsPage(c: Ctx, pageArg: string | undefined): Promise<void> {
+async function commentsPage(c: Ctx, pageArg: string | undefined, input = ''): Promise<void> {
   const pageNum = pageArg !== undefined && /^\d{1,6}$/.test(pageArg) ? Number(pageArg) : 0;
   const total = await countComments();
   const pages = Math.max(1, Math.ceil(total / COMMENTS_PER_PAGE));
   const items = await listAllComments(pageNum * COMMENTS_PER_PAGE, COMMENTS_PER_PAGE);
-  const lines = [`# ${t('comments_title', pageNum + 1, pages, total)}`, '', ...navLinks(c).slice(0, 1), ''];
+  const lines = [...head(c, t('comments')), t('comments_title', pageNum + 1, pages, total), '', ...flashLines(input)];
   if (items.length === 0) lines.push(t('no_comments'));
   for (const it of items) {
     const when = it.timestamp instanceof Date ? it.timestamp.toISOString() : '';
     lines.push(`* ${L(it.username)} (${when}) /${L(it.filePath)}`, `> ${L(it.comment)}`);
-    lines.push(`=> ${c.base}/do/cdel/${encodeURIComponent(it.id)} ${t('delete_comment')}`, '');
+    lines.push(`=> ${c.base}/do/cdel/${encodeURIComponent(it.id)} 🗑 ${t('delete_comment')}`, '');
   }
   if (pageNum > 0) lines.push(`=> ${c.base}/comments/${pageNum - 1} ${t('newer')}`);
   if (pageNum + 1 < pages) lines.push(`=> ${c.base}/comments/${pageNum + 1} ${t('older')}`);
@@ -424,31 +530,33 @@ async function statusPage(c: Ctx): Promise<void> {
   const [files, comments] = await Promise.all([sitePublicStats(), countComments()]);
   const yn = (b: boolean) => t(b ? 'yes' : 'no');
   page(c.socket, [
-    `# ${t('status')}`,
-    '',
-    ...navLinks(c).slice(0, 1),
-    '',
+    ...head(c, t('status')),
+    ...sec('sec_server'),
     `* ${t('st_uptime', Math.round((Date.now() - startedAt) / 1000))}`,
     `* ${t('st_node', process.version)}`,
     `* ${t('st_lang', L(config.lang))}`,
     `* ${t('st_domains', L(config.allowedDomains.join(', ')))}`,
     `* ${t('st_port', String(config.port))}`,
     `* ${t('st_proxy', yn(config.proxyEnabled))}`,
+    ...sec('sec_security'),
     `* ${t('st_titan', config.titanMaxSize, config.titanTimeoutMs)}`,
     `* ${t('st_auth', yn(config.adminToken !== ''), config.adminFingerprints.length)}`,
+    ...sec('sec_data'),
     `* ${t('st_mongo', yn(database.isConnected()))}`,
     `* ${t('st_comments', comments)}`,
-    `* ${t('st_files', files.files, files.bytes)}`,
+    `* ${t('st_files', files.files, formatSize(files.bytes))}`,
+    ...navLinks(c),
   ]);
 }
 
 function logPage(c: Ctx) {
   const entries = getAudit();
-  const lines = [`# ${t('log')}`, '', ...navLinks(c).slice(0, 1), '', t('log_title'), ''];
+  const lines = [...head(c, t('log')), t('log_title'), ''];
   if (entries.length === 0) lines.push(t('log_empty'));
   for (const e of entries) {
     lines.push(`* ${e.time} ${L(e.action)} ${L(e.path)} [${L(e.method)}] ${L(e.address)}`);
   }
+  lines.push(...navLinks(c));
   page(c.socket, lines);
 }
 
@@ -456,9 +564,7 @@ function helpPage(c: Ctx) {
   const host = L(c.hostname);
   const port = String(config.port);
   page(c.socket, [
-    `# ${t('help_title')}`,
-    '',
-    ...navLinks(c).slice(0, 1),
+    ...head(c, t('help_title')),
     '',
     t('help_intro', config.titanMaxSize),
     '',
@@ -476,5 +582,9 @@ function helpPage(c: Ctx) {
     '```',
     '',
     t('help_status'),
+    ...sec('sec_links'),
+    t('help_links'),
+    t('help_links_token'),
+    ...navLinks(c),
   ]);
 }
