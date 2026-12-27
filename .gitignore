@@ -45,3 +45,5 @@ comments.json
 
 *.key
 *.crt
+# Local demo data (never commit)
+.demo/

@@ -3,6 +3,9 @@ import { MAX_HOSTNAME_LENGTH, StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
 import { serveStaticFile } from './static.ts';
 import { serveDynamicRoute } from './dynamic.ts';
+import { handleAdmin } from './admin.ts';
+import { isReservedPart } from '../utils/safe-path.ts';
+import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
 
 /**
@@ -38,6 +41,14 @@ export async function handleRequest(
       return;
     }
 
+    // The admin panel takes priority over any public/admin content. Its URLs may
+    // carry secrets (session id, token in the query), so log a redacted form.
+    if (pathname === 'admin' || pathname.startsWith('admin/')) {
+      const safePath = pathname.replace(/^admin\/s\/[^/]*/, 'admin/s/***');
+      logger.info(`Admin request: /${safePath} from ${clientAddress}`);
+      await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
+      return;
+    }
     logger.info(`Requested: ${url}, from: ${clientAddress}`);
 
     // Reserved files are never served directly:
@@ -45,9 +56,7 @@ export async function handleRequest(
     //  - the `.styles` / `.matchers` config modules
     // Other dotfiles (e.g. `.well-known/...`) are served normally.
     const pathParts = pathname.split('/').filter((p) => p);
-    const isReserved = (part: string) =>
-      part.startsWith('+') || /^\.(styles|matchers)\.(ts|js|mjs)$/.test(part);
-    if (pathParts.some(isReserved)) {
+    if (pathParts.some(isReservedPart)) {
       socket.write(`${StatusCode.NOT_FOUND} Not Found\r\n`);
       return;
     }

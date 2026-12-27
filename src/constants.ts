@@ -4,13 +4,17 @@
  */
 export const StatusCode = {
   INPUT: 10,
+  INPUT_SENSITIVE: 11,
   SUCCESS: 20,
   REDIRECT_TEMPORARY: 30,
   TEMPORARY_FAILURE: 40,
+  SLOW_DOWN: 44,
+  PERMANENT_FAILURE: 50,
   NOT_FOUND: 51,
   PROXY_REQUEST_REFUSED: 53,
   BAD_REQUEST: 59,
   CLIENT_CERTIFICATE_REQUIRED: 60,
+  CERTIFICATE_NOT_AUTHORISED: 61,
 } as const;
 
 /** Gemini request scheme. */
@@ -39,3 +43,16 @@ export const MAX_PROXY_V2_SIZE = 512;
 /** Dynamic script-route execution limits (DoS protection). */
 export const SCRIPT_TIMEOUT = 10_000;
 export const SCRIPT_MAX_BUFFER = 2 * 1024 * 1024; // 2 MiB of captured stdout.
+
+/** Titan (upload) request scheme and limits. */
+export const TITAN_PROTOCOL = 'titan://';
+export const MAX_TITAN_CONCURRENT = 4;
+/** Admin sessions (token login): sliding TTL, absolute lifetime and cap. */
+export const ADMIN_SESSION_TTL_MS = 30 * 60_000;
+export const ADMIN_SESSION_MAX_MS = 8 * 60 * 60_000;
+export const ADMIN_MAX_SESSIONS = 50;
+/** Failed credential attempts allowed per client address per window. */
+export const ADMIN_MAX_FAILS = 5;
+export const ADMIN_FAIL_WINDOW_MS = 60_000;
+/** Prefix of in-flight temporary upload files (hidden from listing/serving). */
+export const TMP_PREFIX = '.tmp-titan-';

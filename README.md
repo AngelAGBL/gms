@@ -49,7 +49,7 @@ semver tags for `v*` releases.
 For development with PROXY support (Node.js):
 ```bash
 npm install
-npm run dev:node
+npm run dev
 ```
 
 For development without PROXY (Bun - faster):
@@ -80,19 +80,25 @@ bun run dev
 │   ├── handlers/          # Request handling
 │   │   ├── request.ts     # Main router
 │   │   ├── static.ts      # Static file serving + comments
-│   │   └── dynamic.ts     # Dynamic routes (modules + scripts)
+│   │   ├── dynamic.ts     # Dynamic routes (modules + scripts)
+│   │   ├── titan.ts       # Titan uploads
+│   │   └── admin.ts       # /admin CMS panel
 │   ├── runtime/           # Dynamic route resolution + execution
 │   │   ├── routing.ts     # SvelteKit-style route matching
 │   │   └── scripts.ts     # Runs .py/.sh/.bash/.zsh routes
 │   ├── templates/         # Templating
 │   │   └── handlebars.ts  # Built-in + user Handlebars helpers
 │   ├── services/          # Business logic
-│   │   └── comments.ts    # Comments management
+│   │   ├── comments.ts    # Comments management
+│   │   ├── auth.ts        # Token/certificate auth, sessions, rate limit, audit log
+│   │   └── files.ts       # Safe file operations confined to public/
 │   └── utils/             # Pure helpers
 │       ├── charset.ts     # Charset detection
 │       ├── mime.ts        # MIME type lookup
 │       ├── styles.ts      # ANSI + Unicode text styling
 │       ├── certificate.ts # Client certificate extraction
+│       ├── safe-path.ts   # Path confinement to public/
+│       ├── i18n.ts        # Admin UI texts (es/en)
 │       └── validation.ts  # Request/domain validation
 └── compose.yml            # Docker Compose configuration
 ```
@@ -160,6 +166,12 @@ Current date: {{date}}
   - Set to `true` to enable PROXY protocol v1 and v2 support
   - When enabled, the server parses PROXY headers then establishes TLS
   - Client certificates (mTLS) are fully supported
+- `ADMIN_TOKEN` - Shared secret (min. 16 characters) for Titan uploads and the `/admin` panel. Shorter values are ignored. Generate one with `openssl rand -hex 24`
+- `ADMIN_CERT_FINGERPRINTS` - Comma-separated SHA-256 fingerprints of client certificates allowed to use Titan and `/admin` (`AB:CD:...` or plain hex)
+- `TITAN_MAX_SIZE` - Maximum Titan upload body in bytes (default: `10485760`, hard cap 512 MiB)
+- `TITAN_TIMEOUT_MS` - Total time allowed to receive a Titan body (default: `120000`; idle limit between chunks is 30 s)
+
+If neither `ADMIN_TOKEN` nor a valid fingerprint is set, Titan and `/admin` are disabled (Titan answers `50`, `/admin` answers `51`).
 
 ### PROXY Protocol Mode
 
@@ -195,7 +207,7 @@ backend gemini_backend
 
 Run with Node.js:
 ```bash
-PROXY=true npm run start:node
+PROXY=true npm run start
 ```
 
 Or with Docker (already configured):
@@ -210,6 +222,64 @@ The `compose.yml` file defines:
 - MongoDB service with persistent volume
 - Gemini server connected to MongoDB
 - Private network for secure communication
+
+## Titan uploads
+
+Titan (`titan://`, same port as Gemini) uploads or replaces files in `public/`.
+Request: `titan://host/path;mime=TYPE;size=N;token=TOKEN` + CRLF, followed by exactly `N` bytes.
+`size` is required; `mime` and `token` are optional (`mime` is informational: the served type comes from the extension).
+Intermediate directories are created. Files are written to a temporary file and renamed, so a failed upload never leaves a partial file.
+It also works with `PROXY=true`.
+
+Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT_FINGERPRINTS`, or `token=` equal to `ADMIN_TOKEN`.
+
+| Status | Meaning |
+|--------|---------|
+| `30 gemini://host/path` | Uploaded; redirect to the resource |
+| `59` | Malformed request, invalid path, size over `TITAN_MAX_SIZE`, body longer/shorter than `size` |
+| `60` / `61` | No credentials / credentials not authorised |
+| `50` | Titan disabled, or path not allowed (`+name` files, `.styles`/`.matchers`, symlinks, directories) |
+| `53` | Domain not allowed |
+| `40` | Storage failure or body timeout |
+| `44` | Too many uploads in progress, or too many failed tokens from your address |
+
+Examples:
+
+```bash
+# Bundled client (token read from the environment, never printed)
+TITAN_TOKEN=... node scripts/titan-client.ts titan --host localhost --port 1965 \
+  --path /notes/hello.gmi --file ./hello.gmi
+# With a client certificate and through a PROXY v2 header
+node scripts/titan-client.ts titan --path /img/logo.png --file ./logo.png --mime image/png \
+  --cert client.crt --key client.key --proxy v2
+# Without a client
+{ printf 'titan://localhost/hello.gmi;mime=text/gemini;size=%s;token=%s\r\n' "$(wc -c < hello.gmi)" "$TITAN_TOKEN"; cat hello.gmi; } \
+  | openssl s_client -quiet -connect localhost:1965
+```
+
+A client certificate fingerprint: `openssl x509 -in client.crt -noout -fingerprint -sha256`.
+
+## Admin panel (/admin)
+
+A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and links). The UI follows `LANGUAGE` (Spanish if it starts with `es`, English otherwise).
+
+- With an authorized client certificate there is no login: open `gemini://host/admin`.
+- With `ADMIN_TOKEN`, `/admin` asks for the token (status `11`) and redirects to `/admin/s/<session>/`. The session id is part of the URL (30 min idle, 8 h max, 50 sessions): do not share or bookmark these URLs. `logout` ends it. After 5 wrong tokens in 60 s an address is slowed down (`44`).
+- Routes: `files/<dir>` (list), `raw/<path>` (view and edit a file, e.g. `/admin/raw/index.gmi`), `do/<write|append|mkfile|mkdir|mv|rm>/<path>`, `dl/<path>` (download), `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `log` (last 100 write actions), `help` (Titan examples), `logout`.
+- Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
+- `/admin` takes priority over any `public/admin` content.
+
+Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and session ids are never logged; uploads are size-limited, time-limited and capped at 4 concurrent.
+
+## Testing
+
+```bash
+npm run typecheck
+npm test                      # unit tests; integration tests are skipped without MongoDB
+podman run -d --rm --name gemfw-test-mongo -p 27018:27017 docker.io/library/mongo
+TEST_MONGO_URL=mongodb://127.0.0.1:27018 npm test   # also runs the server in normal and PROXY modes (needs openssl)
+podman stop gemfw-test-mongo
+```
 
 ## Static File Serving
 

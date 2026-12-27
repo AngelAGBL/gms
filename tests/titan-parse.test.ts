@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseTitanLine } from '../src/handlers/titan.ts';
+
+const bad = (l: string) => assert.equal(parseTitanLine(l).ok, false, l);
+
+test('valid request', () => {
+  const r = parseTitanLine('titan://Localhost:1965/dir/a%20b.gmi;mime=text/gemini;size=12;token=abc-DEF_1.2~3');
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.deepEqual(r.request, {
+      host: 'localhost', port: 1965, rel: 'dir/a b.gmi', size: 12, mime: 'text/gemini', token: 'abc-DEF_1.2~3',
+    });
+  }
+  const z = parseTitanLine('titan://localhost/x;size=0');
+  assert.ok(z.ok && z.request.size === 0 && z.request.port === null);
+});
+
+test('size problems', () => {
+  bad('titan://localhost/x');
+  bad('titan://localhost/x;size=01');
+  bad('titan://localhost/x;size=-1');
+  bad('titan://localhost/x;size=');
+  bad('titan://localhost/x;size=12345678901234567');
+  bad('titan://localhost/x;size=1.5');
+});
+
+test('parameter problems', () => {
+  bad('titan://localhost/x;size=1;size=2');
+  bad('titan://localhost/x;size=1;foo=bar');
+  bad('titan://localhost/x;size=1;mime=nope');
+  bad('titan://localhost/x;size=1;token=a%20b');
+  bad('titan://localhost/x;size=1;token=');
+  bad('titan://localhost/x;size=1;;');
+  bad('titan://localhost/x;size=1;novalue');
+});
+
+test('url problems', () => {
+  bad('titan://localhost/x?q=1;size=1');
+  bad('titan://localhost/x;size=1#frag');
+  bad('titan://localhost:99999/x;size=1');
+  bad('titan://localhost:0/x;size=1');
+  bad('titan://localhost:abc/x;size=1');
+  bad('titan://localhost/dir/;size=1');
+  bad('titan://localhost;size=1');
+  bad('titan://localhost/;size=1');
+  bad('titan://localhost/a//b;size=1');
+  bad('titan://localhost/a%zz;size=1');
+  bad('titan:///x;size=1');
+});
+
+test('path tricks decode into rejected or safe values', () => {
+  // `..` and encoded variants survive parsing as literal segments; the safe-path
+  // layer rejects them. Encoded separators are rejected here.
+  const dd = parseTitanLine('titan://localhost/%2e%2e/x;size=1');
+  assert.ok(dd.ok && dd.request.rel === '../x');
+  bad('titan://localhost/a%2f..%2fb;size=1');
+  bad('titan://localhost/a%5cb;size=1');
+  const plus = parseTitanLine('titan://localhost/%2Bname;size=1');
+  assert.ok(plus.ok && plus.request.rel === '+name');
+});

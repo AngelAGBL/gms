@@ -1,3 +1,4 @@
+import { ObjectId } from 'mongodb';
 import { database, type Comment } from '../config/database.ts';
 import logger from '../config/logger.ts';
 
@@ -68,4 +69,50 @@ export function formatComments(comments: Comment[]): string {
     result += `> ${sanitize(comment.comment)}\n`;
   }
   return result;
+}
+
+/** A stored comment together with its document id (admin use). */
+export type StoredComment = Comment & { id: string };
+
+/** Lists comments across all pages, newest first. */
+export async function listAllComments(skip: number, limit: number): Promise<StoredComment[]> {
+  try {
+    const docs = await database
+      .getCommentsCollection()
+      .find({})
+      .sort({ timestamp: -1 })
+      .skip(skip)
+      .limit(limit)
+      .toArray();
+    return docs.map((d) => ({
+      ...d,
+      id: String((d as unknown as { _id: ObjectId })._id),
+    }));
+  } catch (error) {
+    logger.error(`Error listing comments: ${error}`);
+    return [];
+  }
+}
+
+export async function countComments(): Promise<number> {
+  try {
+    return await database.getCommentsCollection().countDocuments({});
+  } catch (error) {
+    logger.error(`Error counting comments: ${error}`);
+    return 0;
+  }
+}
+
+/** Deletes a comment by id. Returns false if the id is invalid or not found. */
+export async function deleteCommentById(id: string): Promise<boolean> {
+  try {
+    if (!ObjectId.isValid(id)) return false;
+    const result = await database
+      .getCommentsCollection()
+      .deleteOne({ _id: new ObjectId(id) } as never);
+    return result.deletedCount === 1;
+  } catch (error) {
+    logger.error(`Error deleting comment ${id}: ${error}`);
+    return false;
+  }
 }

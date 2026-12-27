@@ -1,0 +1,336 @@
+import fs from 'fs/promises';
+import { constants as fsc, createReadStream, type ReadStream } from 'fs';
+import crypto from 'crypto';
+import path from 'path';
+import { TMP_PREFIX } from '../constants.ts';
+import {
+  MAX_DEPTH,
+  PUBLIC_ROOT,
+  SafePathError,
+  isReservedPart,
+  resolveSafePath,
+  splitSafeSegments,
+} from '../utils/safe-path.ts';
+
+export type FileErrorCode =
+  | 'BAD_PATH'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'EXISTS'
+  | 'IS_DIR'
+  | 'NOT_EMPTY'
+  | 'IO';
+
+export class FileError extends Error {
+  code: FileErrorCode;
+  constructor(code: FileErrorCode, message?: string) {
+    super(message ?? code);
+    this.code = code;
+  }
+}
+
+export interface DirEntry {
+  name: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface EntryStat {
+  isDir: boolean;
+  size: number;
+  mtime: Date;
+}
+
+/** Resolves a path, mapping path errors to FileError. */
+async function resolve(rel: string, mustExist = false) {
+  try {
+    return await resolveSafePath(rel, { mustExist });
+  } catch (error) {
+    if (error instanceof SafePathError) {
+      if (mustExist && error.message === 'Path does not exist') throw new FileError('NOT_FOUND');
+      throw new FileError(error.code, error.message);
+    }
+    throw new FileError('IO');
+  }
+}
+
+function mapIo(error: unknown): FileError {
+  if (error instanceof FileError) return error;
+  switch ((error as NodeJS.ErrnoException).code) {
+    case 'ENOENT':
+      return new FileError('NOT_FOUND');
+    case 'EEXIST':
+      return new FileError('EXISTS');
+    case 'EISDIR':
+      return new FileError('IS_DIR');
+    case 'ENOTEMPTY':
+      return new FileError('NOT_EMPTY');
+    case 'ELOOP':
+      return new FileError('FORBIDDEN', 'Symlinks are not allowed');
+    case 'ENOTDIR':
+      return new FileError('BAD_PATH', 'Not a directory');
+    default:
+      return new FileError('IO');
+  }
+}
+
+async function lstatOrNull(p: string) {
+  try {
+    return await fs.lstat(p);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw mapIo(error);
+  }
+}
+
+export async function statEntry(rel: string): Promise<EntryStat | null> {
+  const { full } = await resolve(rel);
+  const st = await lstatOrNull(full);
+  if (!st) return null;
+  if (st.isSymbolicLink()) throw new FileError('FORBIDDEN', 'Symlinks are not allowed');
+  return { isDir: st.isDirectory(), size: st.size, mtime: st.mtime };
+}
+
+/** Lists a directory: directories first, hiding reserved names and symlinks. */
+export async function listDir(rel: string): Promise<DirEntry[]> {
+  const { full } = await resolve(rel, true);
+  try {
+    const entries = await fs.readdir(full, { withFileTypes: true });
+    const out: DirEntry[] = [];
+    for (const e of entries) {
+      if (isReservedPart(e.name) || e.isSymbolicLink()) continue;
+      if (!e.isDirectory() && !e.isFile()) continue;
+      let size = 0;
+      if (e.isFile()) {
+        try {
+          size = (await fs.lstat(path.join(full, e.name))).size;
+        } catch {
+          continue;
+        }
+      }
+      out.push({ name: e.name, isDir: e.isDirectory(), size });
+    }
+    out.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+    return out;
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+/** Reads at most `max` bytes of a regular file; `truncated` if it is larger. */
+export async function readFileLimited(
+  rel: string,
+  max: number
+): Promise<{ data: Buffer; size: number; truncated: boolean }> {
+  const { full } = await resolve(rel, true);
+  let fh;
+  try {
+    fh = await fs.open(full, fsc.O_RDONLY | fsc.O_NOFOLLOW);
+    const st = await fh.stat();
+    if (st.isDirectory()) throw new FileError('IS_DIR');
+    const len = Math.min(st.size, max);
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await fh.read(buf, 0, len, 0);
+    return { data: buf.subarray(0, bytesRead), size: st.size, truncated: st.size > max };
+  } catch (error) {
+    throw mapIo(error);
+  } finally {
+    await fh?.close();
+  }
+}
+
+/** Opens a file for streaming download. */
+export async function openDownload(rel: string): Promise<{ stream: ReadStream; size: number }> {
+  const { full } = await resolve(rel, true);
+  let fh;
+  try {
+    fh = await fs.open(full, fsc.O_RDONLY | fsc.O_NOFOLLOW);
+    const st = await fh.stat();
+    if (st.isDirectory()) throw new FileError('IS_DIR');
+    const stream = createReadStream(full, { fd: fh, autoClose: true });
+    return { stream, size: st.size };
+  } catch (error) {
+    await fh?.close().catch(() => {});
+    throw mapIo(error);
+  }
+}
+
+/** Creates the parent directories of `rel` (bounded by the path depth limit). */
+async function ensureParents(rel: string): Promise<void> {
+  const segments = splitSafeSegments(rel);
+  if (segments.length > MAX_DEPTH) throw new FileError('BAD_PATH');
+  const parent = segments.slice(0, -1).join('/');
+  const { full } = await resolve(parent);
+  try {
+    await fs.mkdir(full, { recursive: true });
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+export interface PendingWrite {
+  fh: import('fs/promises').FileHandle;
+  tmp: string;
+  target: string;
+  rel: string;
+}
+
+/**
+ * Starts an atomic write: creates missing parents and opens an exclusive
+ * temp file next to the target. Finish with {@link commitWrite} or
+ * {@link abortWrite}.
+ */
+export async function beginWrite(rel: string): Promise<PendingWrite> {
+  const { full, rel: norm } = await resolve(rel);
+  if (norm === '') throw new FileError('BAD_PATH');
+  const existing = await lstatOrNull(full);
+  if (existing?.isDirectory()) throw new FileError('IS_DIR');
+  if (existing?.isSymbolicLink()) throw new FileError('FORBIDDEN');
+  await ensureParents(norm);
+  const tmp = path.join(path.dirname(full), TMP_PREFIX + crypto.randomBytes(8).toString('hex'));
+  try {
+    const fh = await fs.open(
+      tmp,
+      fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW,
+      0o644
+    );
+    return { fh, tmp, target: full, rel: norm };
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+/** Closes the temp file and renames it over the target. */
+export async function commitWrite(p: PendingWrite): Promise<void> {
+  try {
+    await p.fh.close();
+    // Re-validate right before the rename (paths could have changed meanwhile).
+    const { full } = await resolve(p.rel);
+    const st = await lstatOrNull(full);
+    if (full !== p.target || st?.isDirectory() || st?.isSymbolicLink()) {
+      throw new FileError(st?.isDirectory() ? 'IS_DIR' : 'FORBIDDEN');
+    }
+    await fs.rename(p.tmp, p.target);
+  } catch (error) {
+    await fs.unlink(p.tmp).catch(() => {});
+    throw mapIo(error);
+  }
+}
+
+/** Closes and removes the temp file. Never throws. */
+export async function abortWrite(p: PendingWrite): Promise<void> {
+  await p.fh.close().catch(() => {});
+  await fs.unlink(p.tmp).catch(() => {});
+}
+
+/** Writes `data` to `rel` atomically (temp file + rename). */
+export async function writeAtomic(rel: string, data: Buffer | string): Promise<void> {
+  const p = await beginWrite(rel);
+  try {
+    await p.fh.writeFile(data);
+    await p.fh.sync();
+  } catch (error) {
+    await abortWrite(p);
+    throw mapIo(error);
+  }
+  await commitWrite(p);
+}
+
+/** Creates an empty file; fails with EXISTS if something is already there. */
+export async function createFile(rel: string): Promise<void> {
+  const { full, rel: norm } = await resolve(rel);
+  if (norm === '') throw new FileError('BAD_PATH');
+  await ensureParents(norm);
+  try {
+    const fh = await fs.open(
+      full,
+      fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW,
+      0o644
+    );
+    await fh.close();
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+export async function makeDir(rel: string): Promise<void> {
+  const { full, rel: norm } = await resolve(rel);
+  if (norm === '') throw new FileError('BAD_PATH');
+  if (await lstatOrNull(full)) throw new FileError('EXISTS');
+  await ensureParents(norm);
+  try {
+    await fs.mkdir(full);
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+/** Deletes a file or an empty directory. */
+export async function removeEntry(rel: string): Promise<void> {
+  const { full, rel: norm } = await resolve(rel, true);
+  if (norm === '') throw new FileError('BAD_PATH');
+  try {
+    const st = await fs.lstat(full);
+    if (st.isSymbolicLink()) throw new FileError('FORBIDDEN');
+    if (st.isDirectory()) await fs.rmdir(full);
+    else await fs.unlink(full);
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+/** Moves/renames without overwriting an existing target. */
+export async function moveEntry(fromRel: string, toRel: string): Promise<void> {
+  const from = await resolve(fromRel, true);
+  const to = await resolve(toRel);
+  if (from.rel === '' || to.rel === '') throw new FileError('BAD_PATH');
+  if (to.rel === from.rel || to.rel.startsWith(from.rel + '/')) {
+    throw new FileError('BAD_PATH', 'Cannot move into itself');
+  }
+  try {
+    const st = await fs.lstat(from.full);
+    if (st.isSymbolicLink()) throw new FileError('FORBIDDEN');
+    if (await lstatOrNull(to.full)) throw new FileError('EXISTS');
+    await ensureParents(to.rel);
+    if (st.isDirectory()) {
+      await fs.rename(from.full, to.full);
+    } else {
+      // link() fails with EEXIST instead of overwriting, closing the race.
+      await fs.link(from.full, to.full);
+      await fs.unlink(from.full);
+    }
+  } catch (error) {
+    throw mapIo(error);
+  }
+}
+
+/** Counts regular files and bytes under public/ (bounded walk, no symlinks). */
+export async function sitePublicStats(): Promise<{ files: number; bytes: number }> {
+  let files = 0;
+  let bytes = 0;
+  const limit = 100_000;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > MAX_DEPTH + 2 || files >= limit) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (isReservedPart(e.name) || e.isSymbolicLink()) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(p, depth + 1);
+      else if (e.isFile()) {
+        try {
+          bytes += (await fs.lstat(p)).size;
+          files++;
+        } catch {
+          // File vanished while walking.
+        }
+      }
+    }
+  };
+  await walk(PUBLIC_ROOT, 0);
+  return { files, bytes };
+}

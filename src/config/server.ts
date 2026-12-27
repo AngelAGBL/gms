@@ -1,3 +1,39 @@
+/** Normalizes a SHA-256 fingerprint to 64 uppercase hex chars, or null if invalid. */
+export function normalizeFingerprint(value: string): string | null {
+  const hex = value.trim().replace(/:/g, '').toUpperCase();
+  return /^[0-9A-F]{64}$/.test(hex) ? hex : null;
+}
+
+/** Parses ADMIN_CERT_FINGERPRINTS; invalid entries are counted, not kept. */
+export function parseFingerprints(raw: string | undefined): { valid: string[]; invalid: number } {
+  const valid: string[] = [];
+  let invalid = 0;
+  for (const entry of (raw ?? '').split(',')) {
+    if (!entry.trim()) continue;
+    const fp = normalizeFingerprint(entry);
+    if (fp) valid.push(fp);
+    else invalid++;
+  }
+  return { valid, invalid };
+}
+
+const ADMIN_TOKEN_MIN_LENGTH = 16;
+const TITAN_DEFAULT_MAX_SIZE = 10 * 1024 * 1024;
+const TITAN_HARD_MAX_SIZE = 512 * 1024 * 1024;
+const TITAN_DEFAULT_TIMEOUT_MS = 120_000;
+
+/** Parses a positive integer env value, falling back to `fallback`. */
+export function parsePositiveInt(raw: string | undefined, fallback: number, max = Infinity): number {
+  if (!raw || !/^\d+$/.test(raw.trim())) return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isSafeInteger(n) || n <= 0) return fallback;
+  return Math.min(n, max);
+}
+
+const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
+const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
+const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
+
 export const config = {
   allowedDomains: process.env.DOMAINS
     ? process.env.DOMAINS.split(',').map((d) => d.trim())
@@ -8,6 +44,19 @@ export const config = {
   proxyEnabled: process.env.PROXY === 'true',
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */
   logTimezone: process.env.LOG_TIMEZONE || process.env.TZ || 'UTC',
+  /** Shared secret for Titan/admin (empty = unset or too short). Never log it. */
+  adminToken,
+  /** Authorized client certificate SHA-256 fingerprints (uppercase hex). */
+  adminFingerprints: fingerprints.valid,
+  /** Admin and Titan are enabled only when some credential is configured. */
+  adminEnabled: adminToken !== '' || fingerprints.valid.length > 0,
+  /** Startup diagnostics about ignored credentials (no secret values). */
+  adminWarnings: {
+    tokenTooShort: rawAdminToken !== '' && adminToken === '',
+    invalidFingerprints: fingerprints.invalid,
+  },
+  titanMaxSize: parsePositiveInt(process.env.TITAN_MAX_SIZE, TITAN_DEFAULT_MAX_SIZE, TITAN_HARD_MAX_SIZE),
+  titanTimeoutMs: parsePositiveInt(process.env.TITAN_TIMEOUT_MS, TITAN_DEFAULT_TIMEOUT_MS),
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

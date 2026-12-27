@@ -1,0 +1,103 @@
+import { config } from '../config/server.ts';
+
+/** [Spanish, English] texts. `{0}`, `{1}`... are replaced by arguments. */
+const DICT: Record<string, [string, string]> = {
+  title: ['Panel de administración', 'Admin panel'],
+  dashboard: ['Inicio', 'Dashboard'],
+  files: ['Archivos', 'Files'],
+  comments: ['Comentarios', 'Comments'],
+  status: ['Estado del servidor', 'Server status'],
+  log: ['Registro de acciones', 'Action log'],
+  help: ['Ayuda (Titan)', 'Help (Titan)'],
+  logout: ['Cerrar sesión', 'Log out'],
+  back: ['Volver al inicio', 'Back to dashboard'],
+  parent: ['Directorio superior', 'Parent directory'],
+  dir_title: ['Directorio: /{0}', 'Directory: /{0}'],
+  new_file: ['Nuevo archivo', 'New file'],
+  new_dir: ['Nuevo directorio', 'New directory'],
+  upload_help: ['Subir con Titan (ayuda)', 'Upload with Titan (help)'],
+  empty_dir: ['(vacío)', '(empty)'],
+  raw_title: ['Archivo: /{0}', 'File: /{0}'],
+  size_line: ['Tamaño: {0} bytes', 'Size: {0} bytes'],
+  modified: ['Modificado: {0}', 'Modified: {0}'],
+  binary_or_big: [
+    'Contenido no mostrado (binario o mayor de {0} bytes). Use descargar o Titan.',
+    'Content not shown (binary or larger than {0} bytes). Use download or Titan.',
+  ],
+  replace: ['Reemplazar contenido (texto corto)', 'Replace content (short text)'],
+  append: ['Añadir una línea', 'Append a line'],
+  rename: ['Renombrar / mover', 'Rename / move'],
+  delete: ['Borrar', 'Delete'],
+  download: ['Descargar', 'Download'],
+  open_site: ['Abrir en el sitio', 'Open on the site'],
+  missing: ['No existe: /{0}', 'Does not exist: /{0}'],
+  create_here: ['Crear con contenido', 'Create with content'],
+  p_write: [
+    'Nuevo contenido (usa \\n para saltos de línea, \\\\ para una barra; máx ~1000 bytes. Para contenido largo use Titan)',
+    'New content (use \\n for newlines, \\\\ for a backslash; max ~1000 bytes. Use Titan for longer content)',
+  ],
+  p_append: ['Línea a añadir (\\n = salto de línea)', 'Line to append (\\n = newline)'],
+  p_mkfile: ['Nombre del nuevo archivo (relativo a /{0})', 'New file name (relative to /{0})'],
+  p_mkdir: ['Nombre del nuevo directorio (relativo a /{0})', 'New directory name (relative to /{0})'],
+  p_mv: ['Nueva ruta relativa a public/ (sin sobrescribir)', 'New path relative to public/ (no overwrite)'],
+  p_rm: ['Escriba el nombre "{0}" para confirmar el borrado', 'Type the name "{0}" to confirm deletion'],
+  p_cdel: ['Escriba yes para borrar el comentario', 'Type yes to delete the comment'],
+  p_login: ['Token de administración', 'Admin token'],
+  bad_token: ['Token inválido, intente de nuevo', 'Invalid token, try again'],
+  confirm_mismatch: ['La confirmación no coincide', 'Confirmation does not match'],
+  too_big_edit: ['Archivo demasiado grande para editar aquí', 'File too large to edit here'],
+  err_bad: ['Ruta o entrada inválida', 'Invalid path or input'],
+  err_forbidden: ['Ruta no permitida', 'Path not allowed'],
+  err_notfound: ['No encontrado', 'Not found'],
+  err_exists: ['Ya existe, no se sobrescribe', 'Already exists, not overwritten'],
+  err_isdir: ['Es un directorio', 'Is a directory'],
+  err_notempty: ['El directorio no está vacío', 'Directory is not empty'],
+  err_io: ['Error de almacenamiento', 'Storage error'],
+  err_sessions: ['Demasiadas sesiones activas', 'Too many active sessions'],
+  comments_title: ['Comentarios (página {0} de {1}, total {2})', 'Comments (page {0} of {1}, total {2})'],
+  no_comments: ['No hay comentarios.', 'No comments.'],
+  newer: ['Página anterior', 'Previous page'],
+  older: ['Página siguiente', 'Next page'],
+  delete_comment: ['Borrar comentario', 'Delete comment'],
+  log_title: ['Últimas acciones de escritura (más recientes primero)', 'Latest write actions (newest first)'],
+  log_empty: ['Sin acciones registradas.', 'No actions recorded.'],
+  st_uptime: ['Tiempo activo: {0} s', 'Uptime: {0} s'],
+  st_node: ['Node.js: {0}', 'Node.js: {0}'],
+  st_lang: ['Idioma: {0}', 'Language: {0}'],
+  st_domains: ['Dominios permitidos: {0}', 'Allowed domains: {0}'],
+  st_port: ['Puerto: {0}', 'Port: {0}'],
+  st_proxy: ['Modo PROXY: {0}', 'PROXY mode: {0}'],
+  st_titan: [
+    'Titan: tamaño máximo {0} bytes, plazo total {1} ms',
+    'Titan: max size {0} bytes, total deadline {1} ms',
+  ],
+  st_auth: [
+    'Autenticación: token {0}, huellas de certificado {1}',
+    'Authentication: token {0}, certificate fingerprints {1}',
+  ],
+  st_mongo: ['MongoDB conectado: {0}', 'MongoDB connected: {0}'],
+  st_comments: ['Comentarios almacenados: {0}', 'Stored comments: {0}'],
+  st_files: ['Archivos en public/: {0} ({1} bytes)', 'Files in public/: {0} ({1} bytes)'],
+  yes: ['sí', 'yes'],
+  no: ['no', 'no'],
+  help_title: ['Subir archivos con Titan', 'Uploading files with Titan'],
+  help_intro: [
+    'Titan permite subir archivos de cualquier tamaño (hasta {0} bytes) y binarios. La URL lleva ;size=N y opcionalmente ;mime=tipo y ;token=...',
+    'Titan uploads files of any kind (up to {0} bytes), including binaries. The URL carries ;size=N and optionally ;mime=type and ;token=...',
+  ],
+  help_cli: ['Con el cliente incluido (token en la variable TITAN_TOKEN):', 'With the bundled client (token in the TITAN_TOKEN variable):'],
+  help_cert: ['Con certificado de cliente autorizado:', 'With an authorized client certificate:'],
+  help_raw: ['Sin cliente (token en la URL; se verá en el historial del shell):', 'Without a client (token in the URL; it will show in shell history):'],
+  help_status: [
+    'Respuestas: 30 = éxito (redirige al recurso), 59 = petición inválida o tamaño excedido, 60/61 = sin credenciales / no autorizado, 50 = deshabilitado o ruta no permitida, 40 = fallo temporal, 44 = demasiados intentos.',
+    'Replies: 30 = success (redirects to the resource), 59 = bad request or size exceeded, 60/61 = no credentials / not authorised, 50 = disabled or path not allowed, 40 = temporary failure, 44 = slow down.',
+  ],
+};
+
+/** Translates `key` to the configured language (Spanish when LANGUAGE starts with "es"). */
+export function t(key: string, ...args: Array<string | number>): string {
+  const entry = DICT[key];
+  if (!entry) return key;
+  const text = config.lang.toLowerCase().startsWith('es') ? entry[0] : entry[1];
+  return text.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)] ?? ''));
+}

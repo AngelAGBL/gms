@@ -1,0 +1,62 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-sp-'));
+const pub = path.join(tmp, 'public');
+const outside = path.join(tmp, 'outside');
+fs.mkdirSync(path.join(pub, 'dir'), { recursive: true });
+fs.mkdirSync(outside);
+fs.writeFileSync(path.join(pub, 'dir', 'a.gmi'), 'x');
+fs.symlinkSync(outside, path.join(pub, 'link'));
+fs.symlinkSync(path.join(pub, 'dir', 'a.gmi'), path.join(pub, 'leaf'));
+process.env.PUBLIC_DIR = pub;
+const mod = await import('../src/utils/safe-path.ts');
+
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const code = async (p: string) => {
+  try {
+    await mod.resolveSafePath(p);
+    return 'ok';
+  } catch (e) {
+    return (e as { code: string }).code;
+  }
+};
+
+test('normal paths', async () => {
+  assert.equal(await code('dir/a.gmi'), 'ok');
+  assert.equal(await code('dir/new/file.gmi'), 'ok');
+  assert.equal(await code(''), 'ok');
+});
+
+test('rejects malformed paths', async () => {
+  for (const p of ['..', 'a/../b', '../x', '%2e%2e', 'a//b', '/a', 'a/', 'a\\b', 'a\0b', 'a\nb', '.', 'a/./b'])
+    if (p === '%2e%2e') assert.equal(await code(p), 'ok'); // literal name once decoded by caller
+    else assert.equal(await code(p), 'BAD_PATH', p);
+});
+
+test('rejects reserved names', async () => {
+  for (const p of ['+x', 'dir/+x/y', '.styles.ts', 'd/.matchers.js', '.tmp-titan-x'])
+    assert.equal(await code(p), 'FORBIDDEN', p);
+});
+
+test('rejects symlinks', async () => {
+  assert.equal(await code('link/x.gmi'), 'FORBIDDEN');
+  assert.equal(await code('link'), 'FORBIDDEN');
+  assert.equal(await code('leaf'), 'FORBIDDEN');
+});
+
+test('depth and length limits', async () => {
+  assert.equal(await code('a/b/c/d/e/f/g/h'), 'ok');
+  assert.equal(await code('a/b/c/d/e/f/g/h/i'), 'BAD_PATH');
+  assert.equal(await code('x'.repeat(256)), 'BAD_PATH');
+  assert.equal(await code(('x'.repeat(100) + '/').repeat(6) + 'y'), 'BAD_PATH');
+});
+
+test('helpers', () => {
+  assert.equal(mod.encodePathForUrl('a b/ü?#'), 'a%20b/%C3%BC%3F%23');
+  assert.equal(mod.sanitizeLabel('a\r\nb'), 'a  b');
+});

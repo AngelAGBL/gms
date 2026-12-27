@@ -1,4 +1,5 @@
 import { config } from '../config/server.ts';
+import { GEMINI_PROTOCOL, TITAN_PROTOCOL } from '../constants.ts';
 
 /**
  * Validates if the domain is allowed (case-insensitive).
@@ -10,11 +11,10 @@ export function isAllowedDomain(hostname: string): boolean {
 
 
 /**
- * Validates request buffer for protocol compliance
+ * Validates request buffer for protocol compliance (`gemini://` or `titan://`)
  * @returns null if valid, error message if invalid
  */
 export function validateRequestBuffer(buffer: Buffer): string | null {
-  const GEMINI_PROTOCOL = 'gemini://';
   let requestStr: string;
 
   // Try to decode as UTF-8
@@ -29,18 +29,14 @@ export function validateRequestBuffer(buffer: Buffer): string | null {
     return 'Invalid characters';
   }
 
-  // Validate protocol incrementally as data arrives
-  if (requestStr.length > 0 && requestStr.length < GEMINI_PROTOCOL.length) {
-    // Check if what we have so far matches the protocol prefix
-    if (!GEMINI_PROTOCOL.startsWith(requestStr)) {
-      return 'Invalid URL';
-    }
-  } else if (requestStr.length >= GEMINI_PROTOCOL.length) {
-    // We have enough data to check the full protocol
-    if (!requestStr.startsWith(GEMINI_PROTOCOL)) {
-      return 'Invalid URL';
-    }
+  // Validate protocol incrementally as data arrives: the text must be a prefix
+  // of, or start with, one of the accepted schemes.
+  const matchesScheme = (scheme: string) =>
+    requestStr.length < scheme.length
+      ? scheme.startsWith(requestStr)
+      : requestStr.startsWith(scheme);
+  if (requestStr.length > 0 && !matchesScheme(GEMINI_PROTOCOL) && !matchesScheme(TITAN_PROTOCOL)) {
+    return 'Invalid URL';
   }
-
   return null; // Valid so far
 }

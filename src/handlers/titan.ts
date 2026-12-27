@@ -1,0 +1,317 @@
+import type tls from 'tls';
+import logger from '../config/logger.ts';
+import { config } from '../config/server.ts';
+import { MAX_TITAN_CONCURRENT, REQUEST_TIMEOUT, StatusCode } from '../constants.ts';
+import { isAllowedDomain } from '../utils/validation.ts';
+import { SafePathError, encodePathForUrl, resolveSafePath } from '../utils/safe-path.ts';
+import { audit, authenticate, checkRate, recordFail } from '../services/auth.ts';
+import { FileError, abortWrite, beginWrite, commitWrite, type PendingWrite } from '../services/files.ts';
+
+export interface TitanRequest {
+  host: string;
+  port: number | null;
+  /** Percent-decoded path relative to public/ (no leading slash). */
+  rel: string;
+  size: number;
+  mime?: string;
+  token?: string;
+}
+
+export type TitanParseResult = { ok: true; request: TitanRequest } | { ok: false; error: string };
+
+const TITAN_LINE =
+  /^titan:\/\/([^/?#;:]+)(?::(\d{1,5}))?(\/[^?#;]*)((?:;[^;?#]*)*)$/;
+const SIZE_RE = /^(0|[1-9]\d{0,15})$/;
+const MIME_RE = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/;
+const TOKEN_RE = /^[A-Za-z0-9._~-]{1,256}$/;
+
+/**
+ * Strictly parses a Titan request line (without CRLF). Does not use `new URL`
+ * because non-special schemes resolve dot segments differently.
+ */
+export function parseTitanLine(line: string): TitanParseResult {
+  const m = TITAN_LINE.exec(line);
+  if (!m) return { ok: false, error: 'Malformed Titan URL' };
+  const [, host, portStr, rawPath, rawParams] = m;
+  let port: number | null = null;
+  if (portStr !== undefined) {
+    port = Number(portStr);
+    if (port < 1 || port > 65535) return { ok: false, error: 'Invalid port' };
+  }
+
+  if (rawPath.endsWith('/')) return { ok: false, error: 'Path must name a file' };
+  const decoded: string[] = [];
+  for (const rawSeg of rawPath.slice(1).split('/')) {
+    let seg: string;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      return { ok: false, error: 'Invalid percent-encoding' };
+    }
+    // An encoded slash or backslash must never smuggle extra path structure.
+    if (seg === '' || seg.includes('/') || seg.includes('\\')) {
+      return { ok: false, error: 'Invalid path' };
+    }
+    decoded.push(seg);
+  }
+
+  const seen = new Set<string>();
+  let size: number | null = null;
+  let mime: string | undefined;
+  let token: string | undefined;
+  if (rawParams) {
+    for (const param of rawParams.slice(1).split(';')) {
+      const eq = param.indexOf('=');
+      if (eq <= 0) return { ok: false, error: 'Invalid parameter' };
+      const key = param.slice(0, eq);
+      const value = param.slice(eq + 1);
+      if (seen.has(key)) return { ok: false, error: 'Duplicate parameter' };
+      seen.add(key);
+      if (key === 'size') {
+        if (!SIZE_RE.test(value)) return { ok: false, error: 'Invalid size' };
+        size = Number(value);
+        if (!Number.isSafeInteger(size)) return { ok: false, error: 'Invalid size' };
+      } else if (key === 'mime') {
+        if (value.length > 127 || !MIME_RE.test(value)) return { ok: false, error: 'Invalid mime' };
+        mime = value;
+      } else if (key === 'token') {
+        if (!TOKEN_RE.test(value)) return { ok: false, error: 'Invalid token format' };
+        token = value;
+      } else {
+        return { ok: false, error: 'Unknown parameter' };
+      }
+    }
+  }
+  if (size === null) return { ok: false, error: 'Missing size' };
+  return {
+    ok: true,
+    request: { host: host.toLowerCase(), port, rel: decoded.join('/'), size, mime, token },
+  };
+}
+
+let activeUploads = 0;
+
+/**
+ * Handles a Titan upload. `initial` holds body bytes that arrived together
+ * with the request line. The socket must already be paused with its
+ * request-line listeners removed.
+ */
+export async function handleTitan(
+  socket: tls.TLSSocket,
+  line: string,
+  initial: Buffer,
+  clientAddress: string
+): Promise<void> {
+  let done = false;
+  let slotHeld = false;
+  let pending: PendingWrite | null = null;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let totalTimer: NodeJS.Timeout | undefined;
+
+  const release = () => {
+    if (slotHeld) {
+      slotHeld = false;
+      activeUploads--;
+    }
+  };
+
+  const cleanupTimers = () => {
+    clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
+  };
+
+  /** Sends a final status, then drains (and bounds) any remaining input. */
+  const reply = (status: number, meta: string) => {
+    if (done) return;
+    done = true;
+    cleanupTimers();
+    logger.warn(`Titan rejected (${status}) from ${clientAddress}`);
+    sendAndDrain(status, meta);
+  };
+
+  const sendAndDrain = (status: number, meta: string) => {
+    release();
+    socket.removeAllListeners('data');
+    let discarded = 0;
+    const kill = setTimeout(() => socket.destroy(), 3000);
+    kill.unref();
+    socket.on('data', (chunk: Buffer) => {
+      discarded += chunk.length;
+      if (discarded > 1024 * 1024) socket.destroy();
+    });
+    socket.once('close', () => clearTimeout(kill));
+    try {
+      if (socket.writable) socket.write(`${status} ${meta}\r\n`);
+      socket.end();
+    } catch (error) {
+      logger.debug(`Could not write Titan response: ${error}`);
+      socket.destroy();
+    }
+    socket.resume();
+  };
+
+  const fail = async (status: number, meta: string) => {
+    if (pending) {
+      const p = pending;
+      pending = null;
+      await abortWrite(p);
+    }
+    reply(status, meta);
+  };
+
+  try {
+    const parsed = parseTitanLine(line);
+    if (!parsed.ok) return reply(StatusCode.BAD_REQUEST, `Bad Request: ${parsed.error}`);
+    const req = parsed.request;
+
+    if (!isAllowedDomain(req.host)) {
+      return reply(StatusCode.PROXY_REQUEST_REFUSED, 'Proxy request refused');
+    }
+
+    // Authentication (cert fingerprint or token), rate limited on token guesses.
+    if (req.token !== undefined) {
+      const wait = checkRate(clientAddress);
+      if (wait > 0) return reply(StatusCode.SLOW_DOWN, String(wait));
+    }
+    const auth = authenticate({ socket, token: req.token });
+    if (!auth.ok) {
+      if (auth.reason === 'disabled') return reply(StatusCode.PERMANENT_FAILURE, 'Titan is disabled');
+      if (auth.reason === 'no-credentials') {
+        return reply(StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Credentials required');
+      }
+      if (req.token !== undefined) recordFail(clientAddress);
+      return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
+    }
+
+    if (req.size > config.titanMaxSize) {
+      return reply(StatusCode.BAD_REQUEST, `Bad Request: size exceeds limit of ${config.titanMaxSize}`);
+    }
+
+    let rel: string;
+    try {
+      rel = (await resolveSafePath(req.rel)).rel;
+    } catch (error) {
+      if (error instanceof SafePathError && error.code === 'FORBIDDEN') {
+        return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+      }
+      return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
+    }
+
+    if (activeUploads >= MAX_TITAN_CONCURRENT) return reply(StatusCode.SLOW_DOWN, '5');
+    activeUploads++;
+    slotHeld = true;
+    socket.once('close', release);
+
+    try {
+      pending = await beginWrite(rel);
+    } catch (error) {
+      if (error instanceof FileError) {
+        if (error.code === 'BAD_PATH') return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
+        if (error.code === 'IO' || error.code === 'NOT_FOUND') {
+          return reply(StatusCode.TEMPORARY_FAILURE, 'Storage error');
+        }
+        return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+      }
+      throw error;
+    }
+
+    // --- Receive exactly `size` bytes -------------------------------------
+    const write = pending;
+    const total = req.size;
+    let received = 0;
+    let chain: Promise<void> = Promise.resolve();
+    let finished = false;
+
+    const finish = async () => {
+      if (finished) return;
+      finished = true;
+      cleanupTimers();
+      try {
+        await write.fh.sync();
+        pending = null;
+        await commitWrite(write);
+      } catch (error) {
+        pending = null;
+        const code = error instanceof FileError ? error.code : 'IO';
+        if (code === 'IS_DIR' || code === 'FORBIDDEN') {
+          return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+        }
+        logger.error(`Titan commit failed: ${error}`);
+        return reply(StatusCode.TEMPORARY_FAILURE, 'Storage error');
+      }
+      if (done) return;
+      done = true;
+      const portPart = req.port && req.port !== 1965 ? `:${req.port}` : '';
+      logger.info(`Titan upload: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
+      audit('titan-upload', rel, auth.method, clientAddress);
+      sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${encodePathForUrl(rel)}`);
+    };
+
+    const resetIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => void fail(StatusCode.TEMPORARY_FAILURE, 'Timeout'), REQUEST_TIMEOUT);
+    };
+
+    const consume = (chunk: Buffer): Promise<void> => {
+      chain = chain.then(async () => {
+        if (done || finished) return;
+        if (received + chunk.length > total) {
+          return fail(StatusCode.BAD_REQUEST, 'Bad Request: body longer than declared size');
+        }
+        try {
+          await write.fh.write(chunk, 0, chunk.length);
+        } catch (error) {
+          logger.error(`Titan write failed: ${error}`);
+          return fail(StatusCode.TEMPORARY_FAILURE, 'Storage error');
+        }
+        received += chunk.length;
+        if (received === total) await finish();
+      });
+      return chain;
+    };
+
+    const onClose = () => {
+      cleanupTimers();
+      if (!done && !finished) {
+        done = true;
+        const p = pending;
+        pending = null;
+        if (p) void abortWrite(p);
+        logger.warn(`Titan upload aborted by client ${clientAddress}`);
+      }
+      release();
+    };
+    socket.once('close', onClose);
+    socket.on('end', () => {
+      // Client finished sending before the full body arrived.
+      void chain.then(() => {
+        if (!finished && !done) return fail(StatusCode.BAD_REQUEST, 'Bad Request: body shorter than declared size');
+      });
+    });
+
+    totalTimer = setTimeout(
+      () => void fail(StatusCode.TEMPORARY_FAILURE, 'Timeout'),
+      config.titanTimeoutMs
+    );
+    resetIdle();
+
+    socket.on('data', (chunk: Buffer) => {
+      if (done || finished) return;
+      resetIdle();
+      socket.pause();
+      void consume(chunk).then(() => {
+        if (!done && !finished && !socket.destroyed) socket.resume();
+      });
+    });
+
+    if (total === 0 && initial.length === 0) {
+      await finish();
+      return;
+    }
+    if (initial.length > 0) await consume(initial);
+    if (!done && !finished && !socket.destroyed) socket.resume();
+  } catch (error) {
+    logger.error(`Titan error: ${error}`);
+    await fail(StatusCode.TEMPORARY_FAILURE, 'Server error');
+  }
+}

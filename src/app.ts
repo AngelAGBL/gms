@@ -35,6 +35,21 @@ logger.info(
   })`
 );
 
+if (config.adminWarnings.tokenTooShort) {
+  logger.warn('⚠  ADMIN_TOKEN is shorter than 16 characters and was ignored');
+}
+if (config.adminWarnings.invalidFingerprints > 0) {
+  logger.warn(
+    `⚠  ${config.adminWarnings.invalidFingerprints} invalid entr(y/ies) in ADMIN_CERT_FINGERPRINTS ignored`
+  );
+}
+logger.info(
+  `Admin/Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
+    config.adminToken ? 'yes' : 'no'
+  }, certificate fingerprints: ${config.adminFingerprints.length}, Titan max size: ${
+    config.titanMaxSize
+  } bytes)`
+);
 const shutdown = async (signal: string) => {
   logger.info(`${signal} received, shutting down gracefully...`);
 

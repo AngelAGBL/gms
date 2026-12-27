@@ -2,6 +2,7 @@ import tls from 'tls';
 import net from 'net';
 import logger from '../config/logger.ts';
 import { handleRequest } from '../handlers/request.ts';
+import { handleTitan } from '../handlers/titan.ts';
 import { validateRequestBuffer } from '../utils/validation.ts';
 import { parseProxyV1Header, parseProxyV2Header } from './proxy.ts';
 import { TLS_OPTIONS } from './tls.ts';
@@ -14,6 +15,7 @@ import {
   PROXY_V2_SIGNATURE,
   REQUEST_TIMEOUT,
   StatusCode,
+  TITAN_PROTOCOL,
 } from '../constants.ts';
 import type { ProxyInfo } from '../types.ts';
 
@@ -67,28 +69,53 @@ export function handleTLSSocket(socket: tls.TLSSocket, clientAddress: string): v
 
     buffer = Buffer.concat([buffer, chunk]);
 
-    if (buffer.length > MAX_REQUEST_SIZE) {
+    // Only the first line is text. Titan bodies that follow it are binary, so
+    // validate the line bytes alone.
+    const crlf = buffer.indexOf('\r\n');
+    if (crlf === -1) {
+      if (buffer.length > MAX_REQUEST_SIZE) {
+        rejectRequest('Request too long');
+        return;
+      }
+      const incompleteError = validateRequestBuffer(buffer);
+      if (incompleteError) rejectRequest(incompleteError);
+      return;
+    }
+    if (crlf > MAX_REQUEST_SIZE - 2) {
       rejectRequest('Request too long');
       return;
     }
-
-    const validationError = validateRequestBuffer(buffer);
+    const lineBytes = buffer.subarray(0, crlf);
+    const validationError = validateRequestBuffer(lineBytes);
     if (validationError) {
       rejectRequest(validationError);
       return;
     }
 
-    // A request is complete once it ends with CRLF.
-    const requestStr = buffer.toString('utf-8');
-    if (!requestStr.includes('\r\n')) return;
-
-    const requestLine = requestStr.split('\r\n')[0];
+    const requestLine = lineBytes.toString('utf-8');
     if (requestLine.length < MIN_VALID_REQUEST_LENGTH) {
       rejectRequest('Invalid URL format');
       return;
     }
 
+    const isTitan = requestLine.startsWith(TITAN_PROTOCOL);
+    if (!isTitan && buffer.length > MAX_REQUEST_SIZE) {
+      rejectRequest('Request too long');
+      return;
+    }
     requestComplete = true;
+    if (isTitan) {
+      // Hand over the socket (and any body bytes already read). Pause first so
+      // nothing is lost while the handler validates asynchronously; the
+      // 'error' listener stays.
+      const initial = buffer.subarray(crlf + 2);
+      socket.pause();
+      socket.removeAllListeners('data');
+      socket.removeAllListeners('end');
+      socket.setTimeout(0);
+      void handleTitan(socket, requestLine, initial, clientAddress);
+      return;
+    }
     stopReading();
     handleRequest(socket, requestLine, clientAddress);
   });

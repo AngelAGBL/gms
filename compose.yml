@@ -18,6 +18,12 @@ services:
       DOMAINS: localhost
       LANGUAGE: es
       LOG_TIMEZONE: America/Mexico_City
+      # Titan uploads and /admin stay disabled until a credential is set.
+      # Put real values in an uncommitted .env file (or export them) and reference them:
+      # ADMIN_TOKEN: ${ADMIN_TOKEN}                          # min. 16 chars, e.g. openssl rand -hex 24
+      # ADMIN_CERT_FINGERPRINTS: ${ADMIN_CERT_FINGERPRINTS}  # AB:CD:... comma-separated SHA-256
+      # TITAN_MAX_SIZE: "10485760"
+      # TITAN_TIMEOUT_MS: "120000"
       # PROXY: "true"  # Habilitado para probar con Node.js
                       # Flow: TCP → PROXY header → TLS → Gemini request
                       # Client certificates (mTLS) are fully supported
