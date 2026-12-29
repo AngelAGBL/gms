@@ -24,7 +24,20 @@ export type ImportErrorCode =
   | 'TOO_MANY'
   | 'TIMEOUT'
   | 'ABORTED'
-  | 'IO';
+  | 'IO'
+  | 'BUSY'
+  | 'CONFIRM'
+  | 'MISMATCH'
+  | 'EXPIRED'
+  | 'NO_ARCHIVE'
+  | 'NOT_ANALYZED'
+  | 'BLOCKED'
+  | 'BACKUP'
+  | 'BACKUP_BUSY'
+  | 'ROLLED_BACK'
+  | 'ROLLBACK_FAILED'
+  | 'BAD_NAME'
+  | 'NOT_FOUND';
 
 /** Failure while reading an archive. `entryIndex` is the 0-based header index (-1 when not tied to one). Never carries names. */
 export class ImportError extends Error {
