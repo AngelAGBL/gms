@@ -47,6 +47,7 @@ export interface AdminStore {
 
 const mongoStore: AdminStore = {
   async list() {
+    if (!database.isConnected()) return []; // MongoDB disabled: only ADMIN_CERT_FINGERPRINTS admins exist
     const docs = await database.getAdminsCollection().find().sort({ createdAt: 1 }).limit(MAX_STORED_ADMINS + 10).toArray();
     return docs.map((d) => ({ id: String(d._id), label: d.label, fingerprint: d.fingerprint, createdAt: d.createdAt, createdBy: d.createdBy }));
   },

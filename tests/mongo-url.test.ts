@@ -17,3 +17,15 @@ test('buildMongoUrl: user and password are encoded', () => {
 test('buildMongoUrl: password without user is ignored', () => {
   assert.equal(buildMongoUrl({ MONGO_PASS: 'x' }), 'mongodb://mongo:27017');
 });
+
+import { mongoEnabled } from '../src/utils/mongo-url.ts';
+
+test('mongoEnabled: off by default, on with MONGO_HOST/MONGO_URL or MONGO_ENABLED=true', () => {
+  assert.equal(mongoEnabled({}), false);
+  assert.equal(mongoEnabled({ MONGO_HOST: 'db:27017' }), true);
+  assert.equal(mongoEnabled({ MONGO_URL: 'mongodb://x' }), true);
+  assert.equal(mongoEnabled({ MONGO_ENABLED: 'true' }), true);
+  assert.equal(mongoEnabled({ MONGO_ENABLED: 'TRUE' }), true);
+  assert.equal(mongoEnabled({ MONGO_ENABLED: 'false', MONGO_HOST: 'db' }), false);
+  assert.equal(mongoEnabled({ MONGO_USER: 'u' }), false);
+});

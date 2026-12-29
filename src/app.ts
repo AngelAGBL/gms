@@ -3,6 +3,7 @@ import net from 'net';
 import logger from './config/logger.ts';
 import { config, ConfigError } from './config/server.ts';
 import { database } from './config/database.ts';
+import { mongoEnabled } from './utils/mongo-url.ts';
 import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
 import { handleRawConnection, handleTLSSocket } from './protocol/connection.ts';
 import { setConnInfo } from './protocol/conn-info.ts';
@@ -25,11 +26,17 @@ try {
   console.error(`Configuration error: ${error.message}`);
   process.exit(1);
 }
-await database.connect();
-attachPersistence(createMongoPersistence(database.getLogsCollection()));
-
-stats.start();
-await attachStatsStore(createMongoStatsStore(database.getStatsCollection()));
+// MongoDB is optional (comments, stored admins, persisted logs and stats). Without it those
+// features stay off and logs/stats live in memory only.
+if (mongoEnabled()) {
+  await database.connect();
+  attachPersistence(createMongoPersistence(database.getLogsCollection()));
+  stats.start();
+  await attachStatsStore(createMongoStatsStore(database.getStatsCollection()));
+} else {
+  stats.start();
+  logger.info('MongoDB: disabled (set MONGO_ENABLED=true, MONGO_HOST or MONGO_URL to enable comments, stored admins and persistence)');
+}
 // Load developer-defined Handlebars helpers and route matchers, if present.
 await registerUserHelpers();
 await loadMatchers();

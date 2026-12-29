@@ -249,6 +249,7 @@ Current date: {{date}}
 - `PUBLIC_DIR` - Directory with the site (default: `public`)
 - `CONFIG_FILE` - Path of the YAML configuration file (default: `/etc/gms/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
 
+- `MONGO_ENABLED` - `true` or `false`. MongoDB is optional: without it the server starts and serves normally, comments are off (`{{{comments}}}` renders empty), only `ADMIN_CERT_FINGERPRINTS` administrators exist, and logs and statistics stay in memory. When unset, MongoDB is enabled only if `MONGO_URL` or `MONGO_HOST` is set; `MONGO_ENABLED=true` alone uses `mongo:27017`. When enabled and unreachable at startup, the server stops
 - `MONGO_URL` - Full MongoDB connection URL. When set, `MONGO_HOST`, `MONGO_USER` and `MONGO_PASS` are ignored
 - `MONGO_HOST` - MongoDB `host[:port]` (default: `mongo:27017`)
 - `MONGO_USER` / `MONGO_PASS` - MongoDB credentials, authenticated against the `admin` database. Without `MONGO_USER` the connection has no authentication. Special characters are percent-encoded for you

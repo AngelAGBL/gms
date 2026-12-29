@@ -10,6 +10,7 @@ const sanitize = (text: string): string =>
   text.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
 
 export async function getComments(filePath: string): Promise<Comment[]> {
+  if (!database.isConnected()) return [];
   try {
     const collection = database.getCommentsCollection();
     return await collection
@@ -27,6 +28,7 @@ export async function addComment(
   username: string,
   comment: string
 ): Promise<boolean> {
+  if (!database.isConnected()) return false;
   try {
     const collection = database.getCommentsCollection();
     await collection.insertOne({
@@ -76,6 +78,7 @@ export type StoredComment = Comment & { id: string };
 
 /** Lists comments across all pages, newest first. */
 export async function listAllComments(skip: number, limit: number): Promise<StoredComment[]> {
+  if (!database.isConnected()) return [];
   try {
     const docs = await database
       .getCommentsCollection()
@@ -95,6 +98,7 @@ export async function listAllComments(skip: number, limit: number): Promise<Stor
 }
 
 export async function countComments(): Promise<number> {
+  if (!database.isConnected()) return 0;
   try {
     return await database.getCommentsCollection().countDocuments({});
   } catch (error) {
@@ -105,6 +109,7 @@ export async function countComments(): Promise<number> {
 
 /** Deletes a comment by id. Returns false if the id is invalid or not found. */
 export async function deleteCommentById(id: string): Promise<boolean> {
+  if (!database.isConnected()) return false;
   try {
     if (!ObjectId.isValid(id)) return false;
     const result = await database
