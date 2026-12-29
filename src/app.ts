@@ -118,7 +118,7 @@ logger.info(
 if (!config.adminPanelEnabled) {
   logger.warn(
     `⚠  /${config.adminPath} is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
-      config.adminToken ? ' (ADMIN_TOKEN applies to Titan only and never opens /${config.adminPath})' : ''
+      config.adminToken ? ` (ADMIN_TOKEN applies to Titan only and never opens /${config.adminPath})` : ''
     }`
   );
 }
