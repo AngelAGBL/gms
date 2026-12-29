@@ -121,6 +121,22 @@ export const config = {
   backupMaxBytes: parsePositiveInt(process.env.BACKUP_MAX_BYTES, 1024 ** 3, 16 * 1024 ** 3),
   backupTimeoutMs: parsePositiveInt(process.env.BACKUP_TIMEOUT_MS, 600_000, 3_600_000),
   backupConfirmBytes: parsePositiveInt(process.env.BACKUP_CONFIRM_BYTES, 104_857_600),
+  /** tar.xz site import (/admin/import). Disabled only by IMPORT_ENABLED=false. */
+  import: {
+    enabled: process.env.IMPORT_ENABLED !== 'false',
+    maxSize: parsePositiveInt(process.env.IMPORT_MAX_SIZE, 268_435_456, 2 * 1024 ** 3),
+    maxUnpackedBytes: parsePositiveInt(process.env.IMPORT_MAX_UNPACKED_BYTES, 1024 ** 3, 16 * 1024 ** 3),
+    maxFileBytes: parsePositiveInt(process.env.IMPORT_MAX_FILE_BYTES, 268_435_456, 4 * 1024 ** 3),
+    maxEntries: parsePositiveInt(process.env.IMPORT_MAX_ENTRIES, 100_000, 1_000_000),
+    maxRatio: parsePositiveInt(process.env.IMPORT_MAX_RATIO, 200, 10_000),
+    /** Time cap per pass (analysis and extraction). */
+    timeoutMs: parsePositiveInt(process.env.IMPORT_TIMEOUT_MS, 300_000, 3_600_000),
+    uploadTimeoutMs: parsePositiveInt(process.env.IMPORT_UPLOAD_TIMEOUT_MS, 600_000, 3_600_000),
+    stageTtlMs: parsePositiveInt(process.env.IMPORT_STAGE_TTL_MS, 1_800_000, 86_400_000),
+    keepBackups: parsePositiveInt(process.env.IMPORT_KEEP_BACKUPS, 3, 20),
+    /** Only the literal 'true' lets an archive write +routes, .styles and .matchers (remote code execution). */
+    allowRouteFiles: process.env.IMPORT_ALLOW_ROUTE_FILES === 'true',
+  },
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

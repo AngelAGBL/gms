@@ -52,6 +52,8 @@ export const ADMIN_MAX_FAILS = 5;
 export const ADMIN_FAIL_WINDOW_MS = 60_000;
 /** Prefix of in-flight temporary upload files (hidden from listing/serving). */
 export const TMP_PREFIX = '.tmp-titan-';
+/** Work directory of the tar.xz import, directly under public/ (reserved prefix: never served, listed or backed up). */
+export const IMPORT_DIR_NAME = TMP_PREFIX + 'import';
 
 /** Server logs: in-memory ring size and MongoDB retention (TTL index). */
 export const LOGS_RING_SIZE = 2000;

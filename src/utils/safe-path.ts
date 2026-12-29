@@ -47,6 +47,14 @@ export function isShadowedPath(rel: string): boolean {
 export interface ResolveOptions {
   /** Fail with BAD_PATH if the final path does not exist. */
   mustExist?: boolean;
+  /** Accept reserved names (`+x`, `.styles.*`, `.tmp-titan-*`). Only for trusted internal callers. */
+  allowReserved?: boolean;
+}
+
+export interface SplitOptions {
+  allowReserved?: boolean;
+  /** Maximum number of segments (default MAX_DEPTH). */
+  maxDepth?: number;
 }
 
 export interface ResolvedPath {
@@ -57,7 +65,7 @@ export interface ResolvedPath {
 }
 
 /** Validates the syntax of a relative path and returns its segments. */
-export function splitSafeSegments(rel: string): string[] {
+export function splitSafeSegments(rel: string, opts: SplitOptions = {}): string[] {
   if (typeof rel !== 'string') throw new SafePathError('BAD_PATH', 'Invalid path');
   if (rel === '') return [];
   if (/[\u0000-\u001F\u007F\\]/.test(rel) || rel.includes('\uFFFD')) {
@@ -67,7 +75,7 @@ export function splitSafeSegments(rel: string): string[] {
     throw new SafePathError('BAD_PATH', 'Path too long');
   }
   const segments = rel.split('/');
-  if (segments.length > MAX_DEPTH) throw new SafePathError('BAD_PATH', 'Path too deep');
+  if (segments.length > (opts.maxDepth ?? MAX_DEPTH)) throw new SafePathError('BAD_PATH', 'Path too deep');
   for (const seg of segments) {
     if (seg === '' || seg === '.' || seg === '..') {
       throw new SafePathError('BAD_PATH', 'Invalid path segment');
@@ -75,7 +83,7 @@ export function splitSafeSegments(rel: string): string[] {
     if (Buffer.byteLength(seg, 'utf-8') > MAX_SEGMENT_BYTES) {
       throw new SafePathError('BAD_PATH', 'Path segment too long');
     }
-    if (isReservedPart(seg)) throw new SafePathError('FORBIDDEN', 'Reserved name');
+    if (!opts.allowReserved && isReservedPart(seg)) throw new SafePathError('FORBIDDEN', 'Reserved name');
   }
   return segments;
 }
@@ -88,7 +96,7 @@ export async function resolveSafePath(
   rel: string,
   options: ResolveOptions = {}
 ): Promise<ResolvedPath> {
-  const segments = splitSafeSegments(rel);
+  const segments = splitSafeSegments(rel, { allowReserved: options.allowReserved });
   const normalized = segments.join('/');
   const rootReal = await fs.realpath(PUBLIC_ROOT);
   let current = PUBLIC_ROOT;
