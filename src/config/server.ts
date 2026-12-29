@@ -115,6 +115,8 @@ export const config = {
   /** Live log stream limits: concurrent viewers (total) and maximum stream duration. */
   logsLiveMaxClients: parsePositiveInt(process.env.LOGS_LIVE_MAX_CLIENTS, 3, 10),
   logsLiveMaxMs: parsePositiveInt(process.env.LOGS_LIVE_MAX_MS, 600_000, 3_600_000),
+  /** Days of hourly/daily statistics kept (memory and MongoDB TTL). */
+  statsRetentionDays: parsePositiveInt(process.env.STATS_RETENTION_DAYS, 30, 90),
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

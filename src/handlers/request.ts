@@ -5,6 +5,7 @@ import { serveStaticFile } from './static.ts';
 import { serveDynamicRoute } from './dynamic.ts';
 import { handleAdmin } from './admin.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
+import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
 
@@ -26,6 +27,24 @@ export async function handleRequest(
   data: Buffer | string,
   clientAddress: string = socket.remoteAddress ?? 'unknown'
 ): Promise<void> {
+  // Statistics: remember the first status line and count the bytes written, without changing the write.
+  let status = 0;
+  let bytes = 0;
+  let route: string | undefined;
+  let adminPath = false;
+  let countable = true;
+  const originalWrite = socket.write;
+  socket.write = function (this: unknown, ...args: unknown[]) {
+    const chunk = args[0];
+    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
+      if (status === 0) {
+        const m = /^(\d{2}) /.exec(typeof chunk === 'string' ? chunk.slice(0, 3) : Buffer.from(chunk.subarray(0, 3)).toString('latin1'));
+        if (m) status = Number(m[1]);
+      }
+      bytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+    }
+    return (originalWrite as (...a: unknown[]) => boolean).apply(this, args);
+  } as typeof socket.write;
   try {
     // The URL class normalizes the path for us, which also guards against
     // path traversal — no manual normalization needed.
@@ -51,7 +70,11 @@ export async function handleRequest(
 
     // The admin panel takes priority over any public/admin content. Its queries can
     // hold typed input (file contents), so only the path is logged.
+    route = '/' + pathname;
     if (pathname === 'admin' || pathname.startsWith('admin/')) {
+      adminPath = true;
+      // The statistics page itself never changes the statistics.
+      countable = !(pathname === 'admin/stats' || pathname.startsWith('admin/stats/'));
       // The log viewer is not logged at info (viewing logs must not create log lines).
       const quiet = pathname === 'admin/logs' || pathname.startsWith('admin/logs/');
       (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${redactAdminPath(pathname)} from ${clientAddress}`);
@@ -82,6 +105,13 @@ export async function handleRequest(
   } catch (error) {
     logger.error(`Error processing request: ${error}`);
   } finally {
+    if (countable) {
+      try {
+        recordRequest({ status, bytes, address: clientAddress, route, admin: adminPath });
+      } catch (error) {
+        logger.debug(`Could not record statistics: ${error}`);
+      }
+    }
     socket.end();
   }
 }

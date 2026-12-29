@@ -56,3 +56,12 @@ export const TMP_PREFIX = '.tmp-titan-';
 /** Server logs: in-memory ring size and MongoDB retention (TTL index). */
 export const LOGS_RING_SIZE = 2000;
 export const LOGS_RETENTION_DAYS = 7;
+/** Statistics: process sample cadence, flush cadence and in-memory caps. */
+export const STATS_SAMPLE_INTERVAL_MS = 60_000;
+export const STATS_FLUSH_INTERVAL_MS = 60_000;
+export const STATS_SAMPLE_RING = 1440;
+export const STATS_MAX_ROUTES_PER_DAY = 300;
+export const STATS_MAX_UNIQUE_PER_DAY = 5000;
+export const STATS_PERSIST_ROUTES = 100;
+export const STATS_DEFAULT_RETENTION_DAYS = 30;
+export const STATS_MAX_RETENTION_DAYS = 90;

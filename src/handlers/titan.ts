@@ -6,6 +6,7 @@ import { isAllowedDomain } from '../utils/validation.ts';
 import { SafePathError, encodePathForUrl, isShadowedPath, resolveSafePath } from '../utils/safe-path.ts';
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
 import { recordRejected } from '../services/admins.ts';
+import { recordTitan } from '../services/stats.ts';
 import { FileError, abortWrite, beginWrite, commitWrite, type PendingWrite } from '../services/files.ts';
 
 export interface TitanRequest {
@@ -129,6 +130,8 @@ export async function handleTitan(
   let done = false;
   let slotHeld = false;
   let pending: PendingWrite | null = null;
+  /** True for `admin/view/...` writes: counted as panel traffic in the statistics. */
+  let adminWrite = false;
   let idleTimer: NodeJS.Timeout | undefined;
   let totalTimer: NodeJS.Timeout | undefined;
 
@@ -153,6 +156,7 @@ export async function handleTitan(
     done = true;
     cleanupTimers();
     logger.warn(`Titan rejected (${status}) from ${clientAddress}`);
+    recordTitan({ status, address: clientAddress, admin: adminWrite });
     sendAndDrain(status, meta);
   };
 
@@ -198,6 +202,7 @@ export async function handleTitan(
     const target = classifyTitanPath(req.rel);
     if (target.kind === 'denied') return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     const isView = target.kind === 'view';
+    adminWrite = isView;
     // public/admin is never served, so do not create content there.
     if (isView && isShadowedPath(target.rel)) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // The raw view is part of the admin panel: it needs the panel enabled and a certificate.
@@ -288,6 +293,7 @@ export async function handleTitan(
       done = true;
       const portPart = req.port && req.port !== 1965 ? `:${req.port}` : '';
       logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
+      recordTitan({ status: StatusCode.REDIRECT_TEMPORARY, bytes: total, address: clientAddress, admin: adminWrite });
       audit(isView ? 'titan-view-write' : 'titan-upload', rel, auth.method, clientAddress);
       const where = isView ? `admin/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
       sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${where}`);

@@ -94,9 +94,11 @@ bun run dev
 │   │   ├── auth.ts        # Token/certificate auth, Titan rate limit, audit log
 │   │   ├── admins.ts      # Administrators stored in MongoDB, rejected-fingerprint ring
 │   │   ├── logs.ts        # Log redaction, ring buffer, MongoDB persistence, history queries
+│   │   ├── stats.ts       # Hourly statistics collector, optional MongoDB persistence
 │   │   └── files.ts       # Safe file operations confined to public/
 │   └── utils/             # Pure helpers
 │       ├── charset.ts     # Charset detection
+│       ├── charts.ts      # Text charts (bars, sparklines)
 │       ├── mime.ts        # MIME type lookup
 │       ├── styles.ts      # ANSI + Unicode text styling
 │       ├── certificate.ts # Client certificate extraction
@@ -181,6 +183,7 @@ Current date: {{date}}
 - `LOGS_LIVE_MAX_MS` - Maximum duration of a live log stream before it is closed cleanly (default: `600000`, max `3600000`)
 
 - `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `server.key` / `server.crt`)
+- `STATS_RETENTION_DAYS` - Days of hourly and daily statistics kept, in memory and in MongoDB (default: `30`, max `90`)
 - `TLS_RELOAD_INTERVAL_MS` - How often the key and certificate files are checked for changes (default: `10000`, min `100`, max `3600000`; `0` disables reloading)
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
 
@@ -321,6 +324,13 @@ Administrators besides the ones in `ADMIN_CERT_FINGERPRINTS` live in the MongoDB
 - All administrators are equal; there are no roles.
 - Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 16 hex characters (64 bits) only, with an "approve" link that asks you to type `<16 hex> <label>`. Approval is never automatic, the typed prefix must equal the listed one, a prefix that matches no entry or more than one entry is refused, and shorter prefixes are not accepted. Neither the full fingerprint nor the prefix is written to the logs: the `/admin/do/uapprove/<prefix>`, `udel/<id>` and `cdel/<id>` segments are logged as `[redacted]` (the add/remove audit lines carry labels only). Caveat: anyone can make a certificate appear in that list, so approve only after checking the prefix with the owner by another channel. (Previously 8 hex / 32 bits; 16 hex was chosen over typing the full 64 because it keeps the prompt short while making a crafted prefix collision infeasible.)
 - The list is cached for `ADMINS_CACHE_TTL_MS`. If MongoDB fails or times out (1.5 s), stored administrators are rejected (`61`) until it recovers; `ADMIN_CERT_FINGERPRINTS` administrators keep working. Adding or removing administrators answers `40` while MongoDB is down.
+
+### Statistics (`/admin/stats`)
+Text charts for the last 24 hours (default), 7 days (`/admin/stats/7d`) and 30 days (`/admin/stats/30d`); any other period answers `51`. Everything is gemtext with preformatted blocks (Unicode bars `█▉▊▋▌▍▎▏` and sparklines `▁▂▃▄▅▆▇█`) because they work in every client, with no image route or extra dependency.
+- Measured per UTC hour: public requests, status codes, errors (status 40 and above, or no reply), bytes sent, size histogram of `20` replies (`<1K`, `<10K`, `<100K`, `<1M`, `<10M`, `>=10M`), Titan uploads and bytes. Per day: the routes answered `20` (path only, never the query; at most 300 distinct per day, the rest go to `(other)`; `51` replies are grouped as `(not found)`) and unique clients. Process: RSS, heap and CPU % sampled every 60 s (last 24 h, kept in memory).
+- `/admin` traffic (including Titan writes to `/admin/view`) is counted in one separate counter and left out of the charts. The stats pages themselves are never counted, so reading them does not change the numbers.
+- Unique clients are the first 8 bytes of an HMAC-SHA256 of the client address with a random key generated at startup. Only the hashes are kept, in memory, at most 5000 per day (beyond that the page shows "≥"). They are never persisted and no address is ever stored or shown; the keyed hash cannot be matched across restarts. For 7d and 30d the figure is the sum of the daily counts, so a client seen on two days counts twice.
+- With MongoDB, hourly counters and the daily route tables (top 100 routes, as `[route, count]` pairs) are written every 60 s to the `stats` collection (TTL index on `hour`, `STATS_RETENTION_DAYS`) and loaded on startup; client hashes are not written, only the daily count. If MongoDB fails, the collector keeps working in memory only (one warning in the log) and retries the pending counters. Without persistence the counters restart from zero.
 
 ### Logs (`/admin/logs/`)
 - `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator (checked every 30 s). Stop it by closing the connection or cancelling in your client.

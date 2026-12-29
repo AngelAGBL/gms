@@ -8,11 +8,14 @@ import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connectio
 import { registerUserHelpers } from './templates/handlebars.ts';
 import { sweepTempFiles } from './services/files.ts';
 import { loadMatchers } from './runtime/matchers.ts';
+import { attachStatsStore, createMongoStatsStore, flushStats, stats } from './services/stats.ts';
 import { attachPersistence, createMongoPersistence, flushLogs } from './services/logs.ts';
 
 await database.connect();
 attachPersistence(createMongoPersistence(database.getLogsCollection()));
 
+stats.start();
+await attachStatsStore(createMongoStatsStore(database.getStatsCollection()));
 // Load developer-defined Handlebars helpers and route matchers, if present.
 await registerUserHelpers();
 await loadMatchers();
@@ -92,6 +95,7 @@ const shutdown = async (signal: string) => {
 
   try {
     await flushLogs();
+    await flushStats();
     await database.disconnect();
     logger.info('Database disconnected');
   } catch (error) {

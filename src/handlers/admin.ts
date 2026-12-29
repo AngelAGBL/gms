@@ -36,6 +36,8 @@ import {
 } from '../services/admins.ts';
 import { safeEqual } from '../services/auth.ts';
 import { handleLogs } from './logs.ts';
+import { getSnapshot, STATS_PERIODS, type StatsPeriod } from '../services/stats.ts';
+import { barRows, sparkline } from '../utils/charts.ts';
 import { countComments, deleteCommentById, listAllComments } from '../services/comments.ts';
 
 const VIEW_LIMIT = 64 * 1024;
@@ -229,6 +231,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/comments 💬 ${t('comments')}`,
     `=> ${c.base}/users 👤 ${t('users')}`,
     `=> ${c.base}/logs/ 📜 ${t('logs')}`,
+    `=> ${c.base}/stats 📈 ${t('stats')}`,
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
@@ -252,6 +255,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         ...sec('sec_logs'),
         `=> ${c.base}/logs/ 📜 ${t('logs')}`,
         ...sec('sec_state'),
+        `=> ${c.base}/stats 📈 ${t('stats')}`,
         `=> ${c.base}/status 📊 ${t('status')}`,
         `=> ${c.base}/log 🕘 ${t('log')}`,
         ...sec('sec_help'),
@@ -269,6 +273,11 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return usersPage(c, input);
     case 'logs':
       return handleLogs(logsCtx(c), tail, input);
+    case 'stats':
+      if (tail.length > 1 || (tail[0] !== undefined && !STATS_PERIODS.includes(tail[0] as StatsPeriod))) {
+        return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
+      }
+      return statsPage(c, (tail[0] as StatsPeriod | undefined) ?? '24h');
     case 'status':
       return statusPage(c);
     case 'log':
@@ -638,6 +647,70 @@ function logPage(c: Ctx) {
   page(c.socket, lines);
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const pct = (n: number, total: number) => (total > 0 ? ` (${((n / total) * 100).toFixed(1)}%)` : '');
+function fmtDuration(seconds: number): string {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m` : `${m}m ${seconds % 60}s`;
+}
+/** Text block (inside ```): every line is stripped of control characters and fence markers. */
+const block = (lines: string[]) => ['```', fenceSafe(lines.join('\n')), '```'];
+const BAR_WIDTH = 30;
+
+async function statsPage(c: Ctx, period: StatsPeriod): Promise<void> {
+  const snap = getSnapshot(period);
+  const [files, comments, admins] = await Promise.all([sitePublicStats(), countComments(), getEffectiveEntries()]);
+  const tot = snap.totals;
+  const periodLinks = STATS_PERIODS.map((p) => (p === period ? `* ${t('stats_period_' + p)} ●` : `=> ${c.base}/stats/${p} ${t('stats_period_' + p)}`));
+  const label = (ts: number) => {
+    const d = new Date(ts);
+    return period === '24h' ? `${pad2(d.getUTCHours())}:00` : `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  };
+  const requestRows = snap.series.map((p) => [label(p.t), p.requests] as [string, number]);
+  const routeRows = snap.routes.map(([r, n]) => [r.length > 40 ? r.slice(0, 39) + '…' : r, n] as [string, number]).map(([r, n]) => [L(r), n] as [string, number]);
+  const statusRows = snap.status.map(([code, n]) => [code === '0' ? t('stats_nostatus') : code, n] as [string, number]);
+  const proc = snap.process;
+  const mib = (b: number) => `${(b / 1048576).toFixed(1)} MiB`;
+  const totalReq = Math.max(1, tot.requests);
+  page(c.socket, [
+    ...head(c, t('stats')),
+    '',
+    t('stats_intro'),
+    ...sec('stats_sec_period'),
+    ...periodLinks,
+    ...sec('stats_sec_summary'),
+    `* ${t('stats_uptime', fmtDuration(Math.round((Date.now() - startedAt) / 1000)))}`,
+    `* ${t('stats_requests', tot.requests)}`,
+    `* ${t('stats_admin', tot.admin)}`,
+    `* ${t('stats_errors', tot.errors)}${pct(tot.errors, totalReq)}`,
+    `* ${t(period === '24h' ? 'stats_unique_day' : 'stats_unique_sum', (tot.uniqueAtLeast ? '≥ ' : '') + tot.unique)}`,
+    `* ${t('stats_titan', tot.titan, formatSize(tot.titanBytes))}`,
+    `* ${t('stats_bytes', formatSize(tot.bytes))}`,
+    ...sec('stats_sec_requests'),
+    ...block([...barRows(requestRows, { width: BAR_WIDTH }), '', sparkline(snap.series.map((p) => p.requests))]),
+    ...sec('stats_sec_status'),
+    ...(statusRows.length ? block(barRows(statusRows, { width: BAR_WIDTH })) : [t('stats_none')]),
+    ...sec('stats_sec_routes'),
+    ...(routeRows.length ? block(barRows(routeRows, { width: BAR_WIDTH })) : [t('stats_none')]),
+    ...sec('stats_sec_sizes'),
+    ...block(barRows(snap.sizes, { width: BAR_WIDTH })),
+    ...sec('stats_sec_process'),
+    `* ${t('stats_proc_now', proc.now ? mib(proc.now.rss) : '-', proc.now ? mib(proc.now.heap) : '-', proc.now ? proc.now.cpu.toFixed(1) : '-')}`,
+    ...(proc.rss.length
+      ? block([`RSS ${sparkline(proc.rss)} max ${mib(Math.max(...proc.rss))}`, `CPU ${sparkline(proc.cpu)} max ${Math.max(...proc.cpu).toFixed(1)}%`])
+      : []),
+    t('stats_proc_note'),
+    ...sec('sec_data'),
+    `* ${t('st_comments', comments)}`,
+    `* ${t('st_admins', admins.filter((e) => e.root).length, admins.filter((e) => !e.root).length)}`,
+    `* ${t('st_files', files.files, formatSize(files.bytes))}`,
+    '',
+    t(snap.persistent ? 'stats_store_db' : 'stats_store_mem', config.statsRetentionDays),
+    ...navLinks(c),
+  ]);
+}
 function helpPage(c: Ctx) {
   const host = L(c.hostname);
   const port = String(config.port);
@@ -667,6 +740,8 @@ function helpPage(c: Ctx) {
     t('help_auth'),
     '',
     t('help_status'),
+    '',
+    t('help_stats'),
     ...navLinks(c),
   ]);
 }
