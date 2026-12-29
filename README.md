@@ -95,6 +95,8 @@ bun run dev
 │   │   ├── admins.ts      # Administrators stored in MongoDB, rejected-fingerprint ring
 │   │   ├── logs.ts        # Log redaction, ring buffer, MongoDB persistence, history queries
 │   │   ├── backup.ts      # Site backup (tar.xz stream)
+│   │   ├── import.ts      # tar.xz import: staging, journaled merge, rollback
+│   │   ├── import-tar.ts  # tar parser and import path policy
 │   │   ├── stats.ts       # Hourly statistics collector, optional MongoDB persistence
 │   │   └── files.ts       # Safe file operations confined to public/
 │   └── utils/             # Pure helpers
@@ -188,6 +190,17 @@ Current date: {{date}}
 - `BACKUP_MAX_BYTES` - Largest site (uncompressed) and largest archive the backup will handle (default: `1073741824`, max 16 GiB)
 - `BACKUP_TIMEOUT_MS` - Time cap of one backup (default: `600000`, max `3600000`)
 - `BACKUP_CONFIRM_BYTES` - Above this uncompressed size the backup asks for `yes` first (default: `104857600`)
+- `IMPORT_ENABLED` - Set to `false` to disable the tar.xz import (default: `true`; Titan to `/admin/import` then answers `50`)
+- `IMPORT_MAX_SIZE` - Largest uploaded archive in bytes (default: `268435456`, max 2 GiB)
+- `IMPORT_MAX_UNPACKED_BYTES` - Largest total unpacked size (default: `1073741824`, max 16 GiB)
+- `IMPORT_MAX_FILE_BYTES` - Largest single file inside an archive (default: `268435456`, max 4 GiB)
+- `IMPORT_MAX_ENTRIES` - Most entries (files, directories and metadata records) in an archive (default: `100000`, max `1000000`)
+- `IMPORT_MAX_RATIO` - Highest allowed unpacked size per compressed byte (default: `200`, max `10000`)
+- `IMPORT_TIMEOUT_MS` - Time cap of each pass, analysis and extraction (default: `300000`, max `3600000`)
+- `IMPORT_UPLOAD_TIMEOUT_MS` - Total time allowed to receive an import upload; replaces `TITAN_TIMEOUT_MS` for it (default: `600000`, max `3600000`). `TITAN_IDLE_TIMEOUT_MS` still applies
+- `IMPORT_STAGE_TTL_MS` - How long an uploaded archive waits for confirmation before it is deleted (default: `1800000`, max `86400000`)
+- `IMPORT_KEEP_BACKUPS` - Pre-import backups kept (default: `3`, max `20`)
+- `IMPORT_ALLOW_ROUTE_FILES` - Only the literal `true` lets an imported archive write `+name` route files and `.styles`/`.matchers` modules (default: `false`). **Risk: those files are code that the server runs, so enabling this gives remote code execution on the server to anyone holding an administrator certificate (or a stolen one).** Read at startup only. Leave it off unless you import your own trusted archives
 - `TLS_RELOAD_INTERVAL_MS` - How often the key and certificate files are checked for changes (default: `10000`, min `100`, max `3600000`; `0` disables reloading)
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
 
@@ -274,16 +287,17 @@ Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT
 - Same confinement and limits as plain Titan (`TITAN_MAX_SIZE`, timeouts, concurrency, atomic write, no symlinks, no `+name` route files, no `.styles`/`.matchers`). A missing file is created. The bytes are written verbatim; `mime` is accepted and ignored.
 - Success answers `30 gemini://host/admin/view/<path>`; the audit log records `titan-view-write` with the path.
 - `<path>` may not start with `admin` (any case): that content would never be served, so it answers `50`.
-- Every other Titan path under `admin` (`/admin`, `/admin/files/...`, any case such as `/ADMIN/...`) answers `50` and writes nothing.
+- `titan://host/admin/import` and `titan://host/admin/import/<name>.tar.xz` stage a site archive (see Import below). Certificate only, token ignored, size limit `IMPORT_MAX_SIZE`. `<name>` must match `[A-Za-z0-9._-]{1,100}.tar.xz` and is never used on disk.
+- Every other Titan path under `admin` (`/admin`, `/admin/files/...`, `/admin/import/<anything else>`, any case such as `/ADMIN/...`) answers `50` and writes nothing.
 
 | Status | Meaning |
 |--------|---------|
 | `30 gemini://host/path` | Uploaded; redirect to the resource |
-| `59` | Malformed request, invalid path, size over `TITAN_MAX_SIZE`, body longer/shorter than `size` |
+| `59` | Malformed request, invalid path, size over `TITAN_MAX_SIZE` (`IMPORT_MAX_SIZE` and a size of 0 on `/admin/import`), body longer/shorter than `size`, import body that does not start with the xz signature |
 | `60` / `61` | No credentials / credentials not authorised |
-| `50` | Titan disabled, or path not allowed (`+name` files, `.styles`/`.matchers`, symlinks, directories, any `/admin/*` path other than `/admin/view/<path>`) |
+| `50` | Titan disabled, or path not allowed (`+name` files, `.styles`/`.matchers`, symlinks, directories, any `/admin/*` path other than `/admin/view/<path>`, `/admin/import` and `/admin/import/<name>.tar.xz`; import disabled with `IMPORT_ENABLED=false`) |
 | `53` | Domain not allowed |
-| `40` | Storage failure or body timeout |
+| `40` | Storage failure or body timeout; on `/admin/import` also an import already running or another upload in progress |
 | `44` | Too many uploads in progress, or too many failed tokens from your address |
 
 Examples:
@@ -314,7 +328,7 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
   - `files/<file>` shows a file: size, modified, MIME, a preview (text, up to 64 KiB) and actions (replace, append, rename, delete, view raw, open on the site).
   - `view/<path>` is the raw file (linked from the file page only). Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
   - `/admin/raw/...` and `/admin/dl/...` no longer exist and answer `51 Not Found`.
-  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `backup` (site archive), `stats`, `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
+  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `backup` (site archive), `import` (tar.xz import), `stats`, `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
 - Layout: every page has a heading, a "signed in" line, breadcrumbs, grouped sections and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query).
 - Lagrange: the raw page (`/admin/view/<path>`) can be edited from Lagrange's own Titan editor; saving sends `titan://host/admin/view/<path>` with your client certificate and replaces the file. Lagrange must be using the certificate of an administrator for that site.
@@ -342,13 +356,27 @@ Text charts for the last 24 hours (default), 7 days (`/admin/stats/7d`) and 30 d
 - How: the server lists the files with `lstat` and pipes them through the system `tar` and `xz` (fixed arguments, no shell, `PATH` and `LC_ALL=C` as the only environment). Nothing is written to disk; the archive streams to the client with backpressure. The `20` header is sent with the first compressed chunk, so a missing `tar`/`xz` answers `40`. The container image installs both (`apk add ... tar xz` in the `Containerfile`); on a bare host they must be in `PATH`.
 - Limits: `BACKUP_MAX_BYTES` (a source above it answers `50`; the compressed output is also capped, and the connection is dropped if exceeded), `BACKUP_TIMEOUT_MS`, and `BACKUP_CONFIRM_BYTES`: above it the first request answers `10` with the size and the download starts after you answer `yes` (anything else is `59`). Trees with more than 100000 entries or deeper than the file limits answer `50`. One backup runs at a time; a second request answers `40`.
 - Failure after the header was sent (timeout, cap, tar/xz error) closes the connection without a clean end, so the client sees a truncated download. If the client disconnects, both `tar` and `xz` are killed. Each backup is audited (`backup`) and logged with counts only (no names or fingerprints).
+### Import (`/admin/import`)
+Imports a `tar.xz` site archive, such as one made by `/admin/backup`, into `public/`. It is certificate only and never deletes anything.
+- Flow: 1) upload with Lagrange (Titan to `titan://host/admin/import`) or `node scripts/titan-client.ts titan --path /admin/import --file site.tar.xz --cert client.crt --key client.key`; success answers `30 gemini://host/admin/import`. 2) Open `/admin/import`: the preview shows the short hash (first 8 hex of the archive SHA-256), file and directory counts, how many files are overwritten or created, what is skipped and why, and any conflicts. 3) Choose apply and type `import <sha8>`; anything else answers `59` and changes nothing. The confirmation is tied to that exact upload. 4) The result is shown on the page and redirects to `/admin/import?done-iapply`. No id or secret appears in any URL. "Discard" deletes the waiting archive.
+- Accepted content: regular files and directories (ustar, GNU long names, pax headers). Anything else makes the whole archive invalid and nothing is applied: symlinks, hard links, devices, FIFOs, sparse files, unknown entry types, absolute paths, `..`, `.` or empty segments, backslashes, control or bidirectional characters, invalid UTF-8, paths over 512 bytes, names over 255 bytes, depth over 10, duplicate paths, file/directory clashes inside the archive, bad checksums or sizes, extra data after the end of the archive, and truncated tar or xz data.
+- Skipped, but the rest still applies (the preview lists them with a reason): reserved route files (`+name`, `.styles.*`, `.matchers.*`, in any path segment), the `admin` folder at the root (any case; `/admin` always wins over it, so it would never be served), and `.tmp-titan-*` temporary files. A skipped directory skips everything below it. With `IMPORT_ALLOW_ROUTE_FILES=true` the reserved route files are applied instead (read the risk in the variable list; the page shows a warning). The root `admin` folder and `.tmp-titan-*` are never applied. Imported `.matchers` modules are loaded at startup, so restart the server to use them.
+- Conflicts with the site (an archive file over an existing directory, a directory over a file, a symlink in an existing path) make the archive `blocked`: the preview shows them and apply is refused.
+- Limits and bombs: `IMPORT_MAX_SIZE` for the upload (over it answers `59`, as does an empty body), a body that does not start with the xz signature answers `59`, and at most one upload or import runs at a time (`40`). The unpacked limit is `min(IMPORT_MAX_UNPACKED_BYTES, max(16 MiB, compressed size * IMPORT_MAX_RATIO))`. The declared file sizes are added up from the headers and rejected before any data is read; the total decompressed output, each file (`IMPORT_MAX_FILE_BYTES`), the entry count (`IMPORT_MAX_ENTRIES`) and the time of each pass (`IMPORT_TIMEOUT_MS`) are also capped. A violation marks the archive invalid (`TOO_BIG`, `RATIO`, `TOO_MANY`, `TIMEOUT`).
+- How: the archive is decompressed by `xz` (fixed arguments, no shell, `PATH` and `LC_ALL=C` only) and read by the server's own tar parser; the system `tar` never extracts. The file is analyzed once (nothing is written) and, on confirmation, extracted again to a staging directory after its SHA-256 is checked against the confirmed one. If the client disconnects during either pass, `xz` is killed and the staging directory is removed.
+- Merge only: files in the archive are written over existing ones and nothing is removed. "Replace everything" is not offered because deleting enlarges the damage of a wrong archive, and reserved files could not be restored exactly anyway. A merge plus the automatic backup is reversible.
+- Pre-import backup: before the first change the server writes the current site as `tar.xz` (the same format as `/admin/backup`) to `public/.tmp-titan-import/backups/pre-import-YYYYMMDD-HHMMSS.tar.xz` (mode 0600). If the backup fails (over `BACKUP_MAX_BYTES`, timeout, `tar`/`xz` missing, a backup running) the import is refused with `40` and nothing changes. The newest `IMPORT_KEEP_BACKUPS` are kept. The page lists them with download links (`/admin/import/backup/<name>`, `20 application/x-xz`). To revert, import that backup again (merge), or restore it on the server; files that only the import created stay unless you delete them.
+- Atomic apply and recovery: every step is written to a journal before it happens. Existing files are moved aside, new ones renamed into place, and any failure rolls everything back (`ROLLED_BACK`). If the server stops in the middle, the next startup replays the journal backwards. After the first rename the apply finishes or rolls back even if the client disconnects.
+- Work directory: `public/.tmp-titan-import` (mode 0700, fixed). It is on the same filesystem as `public/`, so renames are atomic. The reserved `.tmp-titan-` prefix keeps it from being served, listed, written by Titan or the panel, or included in backups.
+- Expiry and restart: a waiting archive is deleted after `IMPORT_STAGE_TTL_MS` (the page says so and apply answers `40`). Startup removes everything in the work directory except `backups/`, so a waiting archive does not survive a restart.
+- Logs and audit: audit actions `import-upload`, `import-preview`, `import-apply`, `import-discard` and `import-failed` (path `-`). Log lines carry counts and error codes only, never entry names, content or fingerprints. Import uploads count as admin traffic in the statistics.
 ### Logs (`/admin/logs/`)
 - `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator (checked every 30 s). Stop it by closing the connection or cancelling in your client.
 - `history/<all|warn|error>/<page>`: 50 lines per page, newest first, up to page 200, with previous/next links. A text filter (case-insensitive substring, up to 64 characters) is passed as the query, or use `find`.
 - Storage: stdout is unchanged. Entries also go to an in-memory ring (2000 lines) and, when MongoDB is connected, to the collection `logs` in batches every 2 s (queue capped at 1000, oldest dropped) with a TTL index of 7 days. Without MongoDB, history comes from the ring only.
 - Every line is sanitized once when it is ingested: ANSI escapes and control characters become spaces, lines are cut at 500 characters, and `titan://` URLs, query strings, `token=` values, the `ADMIN_TOKEN` value and anything that looks like a certificate fingerprint (64 hex, colon-separated, or any run of 32+ hex digits) are replaced by `[redacted]`. Requests to `/admin/logs` are logged at debug level so viewing logs does not feed the logs.
 
-Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and certificate fingerprints are never logged (the admin log records the path, never the query; the full fingerprint is shown only to administrators on the Users page); uploads are size-limited, time-limited and capped at `TITAN_MAX_CONCURRENT` concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/files` and `/admin/view`. Uploads and edits replace the target with a new file that keeps the permission bits of the old one (0644 for new files) and fsync the directory; `append` in `/admin` is serialized per file inside the process, so concurrent appends keep every line. With `PROXY=true` the client address (used for the Titan token rate limit and the per-address caps) comes from the PROXY header, so only expose the port to your trusted proxy and set `PROXY_TRUSTED_SOURCES`.
+Security notes: the tar.xz import is certificate only, validates the whole archive before writing, never extracts links or special files, and writes only after you type the confirmation (see Import); all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and certificate fingerprints are never logged (the admin log records the path, never the query; the full fingerprint is shown only to administrators on the Users page); uploads are size-limited, time-limited and capped at `TITAN_MAX_CONCURRENT` concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/files` and `/admin/view`. Uploads and edits replace the target with a new file that keeps the permission bits of the old one (0644 for new files) and fsync the directory; `append` in `/admin` is serialized per file inside the process, so concurrent appends keep every line. With `PROXY=true` the client address (used for the Titan token rate limit and the per-address caps) comes from the PROXY header, so only expose the port to your trusted proxy and set `PROXY_TRUSTED_SOURCES`.
 
 ## Local demo with podman
 
@@ -367,6 +395,8 @@ echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin
 # Stop and clean up
 podman rm -f gemfw-demo gemfw-demo-mongo && podman network rm gemfw-demo && podman volume rm gemfw-demo-mongo
 ```
+
+The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
 
 Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in `scripts/titan-client.ts`.
 
