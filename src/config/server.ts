@@ -137,8 +137,8 @@ export function mergeServerSettings(env: Env, file: FileConfig['server'] = {}): 
     proxyTrustedRaw: env.PROXY_TRUSTED_SOURCES || file.proxy_trusted_sources?.join(','),
   };
 }
-/** CONFIG_FILE (default /config/config.yml). A missing default file is fine; the file is YAML. */
-const configFilePath = process.env.CONFIG_FILE || '/config/config.yml';
+/** CONFIG_FILE (default /etc/gms/config.yml). A missing default file is fine; the file is YAML. */
+const configFilePath = process.env.CONFIG_FILE || '/etc/gms/config.yml';
 const configFileExplicit = Boolean(process.env.CONFIG_FILE);
 const loadedFile = failOnConfigError(() => loadConfigFile(configFilePath));
 const settings = mergeServerSettings(process.env, loadedFile?.config.server);

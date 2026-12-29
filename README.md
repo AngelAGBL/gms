@@ -247,7 +247,7 @@ Current date: {{date}}
 - `DOMAINS` - Comma-separated host names this server answers for (default: `localhost`; other hosts get `53`)
 - `PORT` - Listening port (default: `1965`)
 - `PUBLIC_DIR` - Directory with the site (default: `public`)
-- `CONFIG_FILE` - Path of the YAML configuration file (default: `/config/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
+- `CONFIG_FILE` - Path of the YAML configuration file (default: `/etc/gms/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
 
 - `MONGO_URL` - Full MongoDB connection URL. When set, `MONGO_HOST`, `MONGO_USER` and `MONGO_PASS` are ignored
 - `MONGO_HOST` - MongoDB `host[:port]` (default: `mongo:27017`)
@@ -294,7 +294,7 @@ Both settings can also be set in the `admin:` section of the config file (`admin
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
 
 ### Configuration file
-The server reads an optional YAML file from `/config/config.yml` (override with `CONFIG_FILE`). It is meant to be mounted read-only (`./config:/config:ro,z`). A sample with comments is in [`config/config.example.yml`](config/config.example.yml).
+The server reads an optional YAML file from `/etc/gms/config.yml` (override with `CONFIG_FILE`). It is meant to be mounted read-only (`./config:/etc/gms:ro,z`). A sample with comments is in [`config/config.example.yml`](config/config.example.yml).
 - **Missing file:** the server behaves exactly as without the feature (a warning is logged only when `CONFIG_FILE` was set explicitly).
 - **Invalid file:** startup stops with `Configuration error: config.yml: <key.path>: <reason>` and exit code 1. This covers unreadable files, directories, files over 256 KiB, YAML errors (aliases are limited to 10, duplicate keys are errors), unknown keys (typos do not silently disable a setting), wrong types and out-of-range values. The message never echoes file content.
 - **Secrets stay in the environment:** `ADMIN_TOKEN`, `ADMIN_CERT_FINGERPRINTS`, the MongoDB settings and the TLS paths are not accepted in the file.
@@ -450,10 +450,10 @@ The `compose.yml` file defines:
 - Gemini server connected to MongoDB
 - Private network for secure communication
 
-The `gemini` service is hardened: it runs as a non-root user, with `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]` and `no-new-privileges`. `./config` is mounted at `/config` read-only for the [configuration file](#configuration-file); put your `config.yml` there (the repository's `config/` folder holds `config.example.yml`; copy it to `config/config.yml`).
+The `gemini` service is hardened: it runs as a non-root user, with `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]` and `no-new-privileges`. `./config` is mounted at `/etc/gms` read-only for the [configuration file](#configuration-file); put your `config.yml` there (the repository's `config/` folder holds `config.example.yml`; copy it to `config/config.yml`).
 
 ### Rootless container
-The image never runs as root. `Containerfile` creates `/app/public`, `/app/certs` and `/config` owned by the base image's `node` user (uid/gid `1000`) and ends with `USER node`. The server listens on port 1965 (not privileged), so no capability is needed (`cap_drop: [ALL]`).
+The image never runs as root. `Containerfile` creates `/app/public`, `/app/certs` and `/etc/gms` owned by the base image's `node` user (uid/gid `1000`) and ends with `USER node`. The server listens on port 1965 (not privileged), so no capability is needed (`cap_drop: [ALL]`).
 - **Writes:** the server writes only to `public/` (uploads, edits, the import work folder `public/.tmp-titan-import`) and, for dynamic scripts, to `/tmp`. Backup and import stream through pipes and use nothing else. That is why the root file system can be read-only (`read_only: true`) with a `tmpfs` on `/tmp`. Keep `./public` writable.
 - **Bind-mount ownership** is up to you, because the container user is uid 1000:
   - Docker: `chown -R 1000:1000 public` and make the key readable by uid 1000 (`chown 1000:1000 certs/server.key` or `chmod 644`).

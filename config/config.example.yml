@@ -1,4 +1,4 @@
-# gms server configuration. Mount it at /config/config.yml (or point CONFIG_FILE at it).
+# gms server configuration. Mount it at /etc/gms/config.yml (or point CONFIG_FILE at it).
 # Every key is optional. For the `server` keys an environment variable wins over this file.
 # ADMIN_TOKEN, ADMIN_CERT_FINGERPRINTS, MongoDB and TLS settings are env-only.
 # The `admin` keys follow the same rule: ADMIN_PATH / ADMIN_ENABLED win over this file.

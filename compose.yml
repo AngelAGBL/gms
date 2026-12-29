@@ -41,7 +41,7 @@ services:
       # ADMIN_TOKEN: ${ADMIN_TOKEN}                          # Titan only; min. 16 chars, e.g. openssl rand -hex 24
       # ADMIN_CERT_FINGERPRINTS: ${ADMIN_CERT_FINGERPRINTS}  # admin panel and Titan; AB:CD:... comma-separated SHA-256
       # ADMIN_PATH: change-me-to-a-long-random-value        # renames the /admin prefix (default: admin)
-      # CONFIG_FILE: /config/config.yml                      # server configuration file (YAML), see config/config.example.yml
+      # CONFIG_FILE: /etc/gms/config.yml                      # server configuration file (YAML), see config/config.example.yml
       # TITAN_MAX_SIZE: "10485760"
       # TITAN_TIMEOUT_MS: "120000"
       # PROXY: "true"  # Habilitado para probar con Node.js
@@ -51,6 +51,6 @@ services:
     volumes:
       - ./public:/app/public:z
       - ./certs:/app/certs:ro,z
-      - ./config:/config:ro,z
+      - ./config:/etc/gms:ro,z
     ports:
       - 1965:1965
