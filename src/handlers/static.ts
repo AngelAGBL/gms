@@ -24,6 +24,8 @@ function isInsidePublic(fullPath: string): boolean {
   return fullPath === PUBLIC_ROOT || fullPath.startsWith(PUBLIC_ROOT + path.sep);
 }
 
+/** Stats a path, resolving to null on any error (missing, unreadable, ...). */
+const statOrNull = (p: string): Promise<fs.Stats | null> => fs.promises.stat(p).catch(() => null);
 interface ResolvedFile {
   fullPath: string;
   /** Path used for comment lookups; updated when a `+page.gmi` is matched. */
@@ -38,11 +40,10 @@ interface ResolvedFile {
  *
  * @returns The resolved file, or null when nothing matches.
  */
-function resolveStaticFile(pathname: string): ResolvedFile | null {
+async function resolveStaticFile(pathname: string): Promise<ResolvedFile | null> {
   if (pathname.endsWith('/') || pathname === '') {
     pathname = path.join(pathname, 'index.gmi');
   }
-
   // 1. Try +page.gmi (highest priority).
   const cleanPath = pathname.replace(/\.(gmi|hbs)$/, '');
   const pathParts = cleanPath.split('/').filter((p) => p);
@@ -50,28 +51,22 @@ function resolveStaticFile(pathname: string): ResolvedFile | null {
   pathParts[lastIndex] = '+' + pathParts[lastIndex] + '.gmi';
   const plusFilePath = pathParts.join('/');
   const plusFullPath = path.resolve(PUBLIC_ROOT, plusFilePath);
-
-  if (
-    isInsidePublic(plusFullPath) &&
-    fs.existsSync(plusFullPath) &&
-    fs.statSync(plusFullPath).isFile()
-  ) {
+  if (isInsidePublic(plusFullPath) && (await statOrNull(plusFullPath))?.isFile()) {
     return { fullPath: plusFullPath, pathname: '/' + plusFilePath };
   }
-
   // 2. Try the literal file, then 3. the same path with `.hbs`.
   let fullPath = path.resolve(PUBLIC_ROOT, pathname);
-  if (!fs.existsSync(fullPath) && fs.existsSync(fullPath + '.hbs')) {
-    fullPath = fullPath + '.hbs';
+  let stat = await statOrNull(fullPath);
+  if (!stat) {
+    const hbsStat = await statOrNull(fullPath + '.hbs');
+    if (hbsStat) {
+      fullPath = fullPath + '.hbs';
+      stat = hbsStat;
+    }
   }
-
-  if (!isInsidePublic(fullPath) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-    return null;
-  }
-
+  if (!isInsidePublic(fullPath) || !stat?.isFile()) return null;
   return { fullPath, pathname };
 }
-
 /**
  * Handles comment interactions for comment-enabled `.gmi` pages.
  *
@@ -128,38 +123,48 @@ async function handleCommentInteraction(
   return true;
 }
 
+/** Compiled templates keyed by file path; reused only while the source is unchanged. */
+const TEMPLATE_CACHE_MAX = 256;
+const templateCache = new Map<string, { src: string; fn: HandlebarsTemplateDelegate }>();
 /**
  * Renders file content, processing it as a Handlebars template for `.gmi`/`.hbs`
  * files and injecting comments when the page opts in.
+ *
+ * @param contentStr The decoded file content; only used when `isTemplate`.
  */
 async function renderContent(
   fullPath: string,
   pathname: string,
   rawContent: Buffer,
+  contentStr: string,
   isTemplate: boolean
 ): Promise<string | Buffer> {
   if (!isTemplate) return rawContent;
-
-  const contentStr = rawContent.toString('utf-8');
-
   let commentsHtml = '';
   if (contentStr.includes(COMMENTS_TAG)) {
     commentsHtml = formatComments(await getComments(pathname));
   }
-
   try {
-    const template = Handlebars.compile(contentStr);
-    return template({
-      date: new Date().toISOString(),
-      year: new Date().getFullYear(),
+    let entry = templateCache.get(fullPath);
+    const cached = entry?.src === contentStr;
+    if (!entry || !cached) entry = { src: contentStr, fn: Handlebars.compile(contentStr) };
+    const now = new Date();
+    const out = entry.fn({
+      date: now.toISOString(),
+      year: now.getFullYear(),
       comments: commentsHtml,
     });
+    // Handlebars compiles lazily: only cache a template once a call succeeded.
+    if (!cached) {
+      if (templateCache.size >= TEMPLATE_CACHE_MAX) templateCache.clear();
+      templateCache.set(fullPath, entry);
+    }
+    return out;
   } catch (error) {
     logger.error(`Handlebars compilation error in ${fullPath}: ${error}`);
     return contentStr; // Serve raw content as a last resort.
   }
 }
-
 /** Builds the Gemini content-type meta string for a response. */
 function buildContentType(mimeType: string, buffer: Buffer): string {
   let contentType = mimeType;
@@ -181,7 +186,7 @@ export async function serveStaticFile(
   input: string
 ): Promise<boolean> {
   const originalPathname = pathname;
-  const resolved = resolveStaticFile(pathname);
+  const resolved = await resolveStaticFile(pathname);
   if (!resolved) return false;
 
   const { fullPath } = resolved;
@@ -189,30 +194,25 @@ export async function serveStaticFile(
 
   let rawContent: Buffer;
   try {
-    rawContent = fs.readFileSync(fullPath);
+    rawContent = await fs.promises.readFile(fullPath);
   } catch (error) {
     logger.error(`Error reading file ${fullPath}: ${error}`);
     return false;
   }
 
   const isTemplate = fullPath.endsWith('.hbs') || fullPath.endsWith('.gmi');
+  const contentStr = isTemplate ? rawContent.toString('utf-8') : '';
 
   // Comment interactions only apply to comment-enabled .gmi templates.
   if (
     isTemplate &&
-    (await handleCommentInteraction(
-      socket,
-      commentKey,
-      originalPathname,
-      input,
-      rawContent.toString('utf-8')
-    ))
+    (await handleCommentInteraction(socket, commentKey, originalPathname, input, contentStr))
   ) {
     return true;
   }
 
   try {
-    const rendered = await renderContent(fullPath, commentKey, rawContent, isTemplate);
+    const rendered = await renderContent(fullPath, commentKey, rawContent, contentStr, isTemplate);
     const buffer = typeof rendered === 'string' ? Buffer.from(rendered, 'utf-8') : rendered;
 
     const mimeType = getMimeType(fullPath);
