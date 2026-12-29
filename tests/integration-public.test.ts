@@ -36,6 +36,7 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     w('list2.gmi', '{{{listGmiFiles "links"}}}');
     w('users/[id]/+index.ts', 'export default (ctx: any) => `id=${ctx.params.id}`;');
     w('docs/+[...rest].ts', 'export default (ctx: any) => `rest=${ctx.params.rest}`;');
+    w('ctx.gmi', '{{path}}|{{query}}|{{host}}|{{#if client}}cn={{client.cn}} fp={{client.fingerprint}}{{else}}anon{{/if}}');
     w('+hello.js', 'export default () => "hello one";');
   });
   after(async () => {
@@ -73,6 +74,15 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     assert.equal(r.status, 20);
     assert.doesNotMatch(r.body, /hidden|sym/);
     assert.match(r.body, /=> \/links\/a\.gmi a \(/);
+  });
+  test('request context variables render, with and without a client certificate', async () => {
+    const anon = await get('/ctx.gmi?a%20b');
+    assert.equal(anon.status, 20);
+    assert.equal(anon.body, '/ctx.gmi|a b|localhost|anon');
+    const id = makeCert(tmpRoot, 'alice');
+    const r = await G('/ctx.gmi', { cert: fs.readFileSync(id.cert), key: fs.readFileSync(id.key) });
+    assert.equal(r.body.toString(), `/ctx.gmi||localhost|cn=alice fp=${id.fp}`);
+    assert.ok(!srv.output().includes(id.fp), 'fingerprint must not appear in server output');
   });
   test('dynamic routes', async () => {
     assert.equal((await get('/users/42/')).body, 'id=42');

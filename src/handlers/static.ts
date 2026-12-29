@@ -5,11 +5,11 @@ import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
 import { getMimeType } from '../utils/mime.ts';
 import { detectCharset } from '../utils/charset.ts';
-import { getClientCertificate } from '../utils/certificate.ts';
+import { getClientCertificate, getClientCertInfo } from '../utils/certificate.ts';
 import { renderTemplate } from '../templates/render.ts';
 import { registerHandlebarsHelpers } from '../templates/handlebars.ts';
 import { getComments, addComment, formatComments } from '../services/comments.ts';
-import { PUBLIC_ROOT } from '../utils/safe-path.ts';
+import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
 import type { GeminiSocket } from '../types.ts';
 
 // Register Handlebars helpers once when this module loads.
@@ -123,6 +123,42 @@ async function handleCommentInteraction(
   return true;
 }
 
+const MAX_CONTEXT_PATH = 1024;
+const MAX_CONTEXT_CN = 128;
+
+/** Control-character-free, length-capped string for template output. */
+const cleanValue = (value: string, max: number): string => sanitizeLabel(value.slice(0, max));
+
+/**
+ * Request values exposed to templates. Strings are sanitized so `{{{ }}}` cannot
+ * inject lines. `client` is undefined without a client certificate.
+ */
+export function buildRequestContext(
+  socket: GeminiSocket,
+  pathname: string,
+  input: string,
+  hostname: string
+) {
+  let query = input;
+  try {
+    query = decodeURIComponent(input);
+  } catch {
+    // Malformed escapes: keep the raw query.
+  }
+  const info = getClientCertInfo(socket);
+  return {
+    path: cleanValue('/' + pathname, MAX_CONTEXT_PATH),
+    query: cleanValue(query, MAX_CONTEXT_PATH),
+    host: cleanValue(hostname, MAX_CONTEXT_CN),
+    client: info
+      ? {
+          cn: cleanValue(info.cn, MAX_CONTEXT_CN),
+          fingerprint: cleanValue(info.fingerprint, MAX_CONTEXT_CN),
+        }
+      : undefined,
+  };
+}
+
 /**
  * Renders file content, processing it as a Handlebars template for `.gmi`/`.hbs`
  * files and injecting comments when the page opts in.
@@ -134,7 +170,8 @@ async function renderContent(
   pathname: string,
   rawContent: Buffer,
   contentStr: string,
-  isTemplate: boolean
+  isTemplate: boolean,
+  context: object
 ): Promise<string | Buffer> {
   if (!isTemplate) return rawContent;
   let commentsHtml = '';
@@ -147,6 +184,7 @@ async function renderContent(
       date: now.toISOString(),
       year: now.getFullYear(),
       comments: commentsHtml,
+      ...context,
     });
     return out;
   } catch (error) {
@@ -172,7 +210,8 @@ function buildContentType(mimeType: string, buffer: Buffer): string {
 export async function serveStaticFile(
   socket: GeminiSocket,
   pathname: string,
-  input: string
+  input: string,
+  hostname: string
 ): Promise<boolean> {
   const originalPathname = pathname;
   const resolved = await resolveStaticFile(pathname);
@@ -201,7 +240,14 @@ export async function serveStaticFile(
   }
 
   try {
-    const rendered = await renderContent(fullPath, commentKey, rawContent, contentStr, isTemplate);
+    const rendered = await renderContent(
+      fullPath,
+      commentKey,
+      rawContent,
+      contentStr,
+      isTemplate,
+      buildRequestContext(socket, originalPathname, input, hostname)
+    );
     const buffer = typeof rendered === 'string' ? Buffer.from(rendered, 'utf-8') : rendered;
 
     const mimeType = getMimeType(fullPath);

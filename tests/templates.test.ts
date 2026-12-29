@@ -98,3 +98,43 @@ test('the 65th I/O operation returns empty', async () => {
   assert.equal(io.get('k64', async () => 64), undefined);
   assert.equal(io.get('k3', async () => 0), 3);
 });
+const { getClientCertificate, getClientCertInfo } = await import('../src/utils/certificate.ts');
+const { default: logger } = await import('../src/config/logger.ts');
+const { buildRequestContext } = await import('../src/handlers/static.ts');
+const sock = (cert: unknown) => ({ getPeerCertificate: () => cert }) as any;
+test('getClientCertInfo handles missing, empty and partial certificates', () => {
+  assert.equal(getClientCertInfo({} as any), null);
+  assert.equal(getClientCertInfo(sock({})), null);
+  assert.deepEqual(getClientCertInfo(sock({ subject: { CN: 'bob' }, fingerprint256: 'AB:CD' })), { cn: 'bob', fingerprint: 'AB:CD' });
+  assert.deepEqual(getClientCertInfo(sock({ subject: { CN: ['x', 'y'] }, fingerprint256: 'AB' })), { cn: 'x', fingerprint: 'AB' });
+  assert.deepEqual(getClientCertInfo(sock({ subject: {}, fingerprint256: 'AB' })), { cn: '', fingerprint: 'AB' });
+});
+test('getClientCertificate never logs the fingerprint', () => {
+  const lines: string[] = [];
+  const orig = logger.debug;
+  (logger as any).debug = (m: unknown) => lines.push(String(m));
+  try {
+    getClientCertificate(sock({ subject: { CN: 'bob' }, fingerprint: 'SECRET:FP', fingerprint256: 'SECRET:FP256' }));
+  } finally {
+    (logger as any).debug = orig;
+  }
+  assert.ok(lines.length > 0);
+  assert.doesNotMatch(lines.join('\n'), /SECRET/);
+});
+test('buildRequestContext sanitizes, decodes and caps values', () => {
+  const none = buildRequestContext({} as any, 'a/b.gmi', 'x%20y', 'example.org');
+  assert.deepEqual(none, { path: '/a/b.gmi', query: 'x y', host: 'example.org', client: undefined });
+  assert.equal(buildRequestContext({} as any, '', '%E0%A4%A', 'h').query, '%E0%A4%A');
+  const ctx = buildRequestContext(sock({ subject: { CN: 'a\nb' + 'c'.repeat(300) }, fingerprint256: 'AB:CD' }), 'p\n.gmi', 'q%0Ax', 'h');
+  assert.equal(ctx.path, '/p .gmi');
+  assert.equal(ctx.query, 'q x');
+  assert.equal(ctx.client?.cn.length, 128);
+  assert.doesNotMatch(ctx.client!.cn, /\n/);
+  assert.equal(ctx.client?.fingerprint, 'AB:CD');
+  assert.equal(buildRequestContext({} as any, 'a'.repeat(3000), '', 'h').path.length, 1024);
+});
+test('request context variables render; client is falsy without certificate', async () => {
+  const ctx = buildRequestContext({} as any, 'x.gmi', 'a%20b', 'example.org');
+  const out = await renderTemplate('ctx', '{{path}}|{{query}}|{{host}}|{{#if client}}yes{{else}}no{{/if}}', ctx);
+  assert.equal(out, '/x.gmi|a b|example.org|no');
+});

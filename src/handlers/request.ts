@@ -96,7 +96,7 @@ export async function handleRequest(
     // Dynamic routes take precedence over static files.
     const served =
       (await serveDynamicRoute(socket, pathname, input)) ||
-      (await serveStaticFile(socket, pathname, input));
+      (await serveStaticFile(socket, pathname, input, hostname));
 
     if (!served) {
       socket.write(`${StatusCode.NOT_FOUND} Not Found\r\n`);
