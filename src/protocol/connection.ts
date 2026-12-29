@@ -5,10 +5,14 @@ import { handleRequest } from '../handlers/request.ts';
 import { handleTitan } from '../handlers/titan.ts';
 import { validateRequestBuffer } from '../utils/validation.ts';
 import { setConnInfo } from './conn-info.ts';
+import { parseClientHello } from './client-hello.ts';
+import { acquirePassthroughSlot, relayPassthrough, releasePassthroughSlot } from './passthrough.ts';
 import { parseProxyV1Header, parseProxyV2Header } from './proxy.ts';
+import { getSiteRoutes, selectSniRoute } from '../runtime/site-routes.ts';
 import { getTlsOptions } from './tls.ts';
 import { config, isTrustedSource } from '../config/server.ts';
 import {
+  CLIENT_HELLO_TIMEOUT_MS,
   MAX_PROXY_V1_SIZE,
   MAX_PROXY_V2_SIZE,
   MAX_REQUEST_SIZE,
@@ -147,6 +151,98 @@ export function handleTLSSocket(socket: tls.TLSSocket, clientAddress: string): v
   });
 }
 
+/** Wraps a raw socket in server-side TLS and hands it to the Gemini request reader. */
+function terminateTLS(rawSocket: net.Socket, tlsData: Buffer, address: string, port: number): void {
+  // Bytes already read (the PROXY leftover and/or the peeked ClientHello) belong to the handshake.
+  if (tlsData.length > 0) {
+    rawSocket.unshift(tlsData);
+  }
+  const tlsSocket = new tls.TLSSocket(rawSocket, {
+    isServer: true,
+    ...getTlsOptions(),
+  });
+  // Nudge TLS to consume the buffered handshake bytes.
+  if (tlsData.length > 0) {
+    setImmediate(() => rawSocket.emit('readable'));
+  }
+  setConnInfo(tlsSocket, { address, port });
+  handleTLSSocket(tlsSocket, address);
+}
+/**
+ * Decides what to do with a raw socket whose PROXY header (if any) is already consumed. `leftover`
+ * holds bytes read past it. Without pass-through routes the connection is terminated as always;
+ * with them the ClientHello is peeked (bounded, timed) and matched by SNI: relayed raw to the
+ * route's upstream, or terminated here with every peeked byte replayed into the TLS handshake.
+ */
+export function routeConnection(rawSocket: net.Socket, leftover: Buffer, address: string, port: number): void {
+  const routes = getSiteRoutes();
+  if (!routes.some((r) => r.tlsMode === 'passthrough')) {
+    terminateTLS(rawSocket, leftover, address, port);
+    return;
+  }
+  if (!acquirePassthroughSlot()) {
+    logger.warn(`Too many pass-through connections, closed ${address}`);
+    rawSocket.on('error', () => {});
+    rawSocket.destroy();
+    return;
+  }
+  let buffer = leftover;
+  let done = false;
+  const stop = (): void => {
+    done = true;
+    clearTimeout(timer);
+    rawSocket.off('readable', onReadable);
+    rawSocket.off('error', onError);
+  };
+  const drop = (why: string): void => {
+    if (done) return;
+    stop();
+    releasePassthroughSlot();
+    logger.debug(`ClientHello from ${address}: ${why}, connection closed`);
+    rawSocket.on('error', () => {});
+    rawSocket.destroy();
+  };
+  const onError = (): void => drop('socket error');
+  const timer = setTimeout(() => drop('timeout'), CLIENT_HELLO_TIMEOUT_MS);
+  const check = (): boolean => {
+    const hello = parseClientHello(buffer);
+    if (hello.kind === 'incomplete') return false;
+    if (hello.kind === 'invalid') {
+      drop(hello.reason);
+      return true;
+    }
+    stop();
+    const route = selectSniRoute(routes, config.allowedDomains, hello.sni);
+    if (route) {
+      relayPassthrough(rawSocket, route, { sni: hello.sni, hello: buffer, clientAddress: address, clientPort: port });
+    } else {
+      releasePassthroughSlot();
+      terminateTLS(rawSocket, buffer, address, port);
+    }
+    return true;
+  };
+  function onReadable(): void {
+    if (done) return;
+    let chunk: Buffer | null;
+    while ((chunk = rawSocket.read()) !== null) {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (check()) return;
+    }
+  }
+  // 'readable' (manual reads) is required for unshift() to work correctly.
+  rawSocket.on('readable', onReadable);
+  rawSocket.on('error', onError);
+  if (leftover.length > 0 && check()) return;
+  onReadable();
+}
+/** Entry point for raw TCP connections (PROXY mode and/or pass-through routes). */
+export function handleRawConnection(rawSocket: net.Socket): void {
+  if (config.proxyEnabled) {
+    handleConnectionWithProxy(rawSocket);
+    return;
+  }
+  routeConnection(rawSocket, Buffer.alloc(0), rawSocket.remoteAddress || 'unknown', rawSocket.remotePort ?? 0);
+}
 /**
  * Handles a raw TCP connection prefixed with a PROXY protocol header.
  * Parses the header to recover the real client address, then upgrades the
@@ -237,29 +333,11 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
     rawSocket.removeAllListeners('timeout');
     rawSocket.removeAllListeners('error');
     rawSocket.setTimeout(0);
-
     // Any bytes after the PROXY header belong to the TLS handshake.
     const tlsData = proxyBuffer.subarray(proxyHeaderLength);
     logger.debug(`PROXY header: ${proxyHeaderLength} bytes, TLS data: ${tlsData.length} bytes`);
-
-    if (tlsData.length > 0) {
-      rawSocket.unshift(tlsData);
-    }
-
-    const tlsSocket = new tls.TLSSocket(rawSocket, {
-      isServer: true,
-      ...getTlsOptions(),
-    });
-
-    // Nudge TLS to consume the buffered handshake bytes.
-    if (tlsData.length > 0) {
-      setImmediate(() => rawSocket.emit('readable'));
-    }
-
-    setConnInfo(tlsSocket, { address: realClientAddress, port: realClientPort });
-    handleTLSSocket(tlsSocket, realClientAddress);
+    routeConnection(rawSocket, tlsData, realClientAddress, realClientPort);
   };
-
   const handleReadable = () => {
     if (connectionClosed || proxyParsed) return;
 

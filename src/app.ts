@@ -4,7 +4,7 @@ import logger from './config/logger.ts';
 import { config, ConfigError } from './config/server.ts';
 import { database } from './config/database.ts';
 import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
-import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
+import { handleRawConnection, handleTLSSocket } from './protocol/connection.ts';
 import { setConnInfo } from './protocol/conn-info.ts';
 import { registerUserHelpers } from './templates/handlebars.ts';
 import { sweepTempFiles } from './services/files.ts';
@@ -40,10 +40,11 @@ if (config.proxyEnabled && typeof Bun !== 'undefined') {
   logger.warn('⚠️  See README.md for details and alternatives');
 }
 
-// In PROXY mode we accept raw TCP and upgrade to TLS after parsing the header;
-// otherwise we terminate TLS directly.
-const server = config.proxyEnabled
-  ? net.createServer(handleConnectionWithProxy)
+// In PROXY mode (or with pass-through routes) we accept raw TCP, parse the PROXY header and/or peek
+// the ClientHello, then upgrade to TLS; otherwise we terminate TLS directly.
+const passthroughRoutes = config.fileRoutes.filter((r) => r.tlsMode === 'passthrough');
+const server = config.proxyEnabled || passthroughRoutes.length > 0
+  ? net.createServer(handleRawConnection)
   : tls.createServer(getTlsOptions(), (socket) => {
       setConnInfo(socket, { address: socket.remoteAddress || 'unknown', port: socket.remotePort ?? 0 });
       handleTLSSocket(socket, socket.remoteAddress || 'unknown');
@@ -109,6 +110,16 @@ for (const r of config.fileRoutes) {
   if (r.type === 'proxy' && r.tlsInsecure) {
     logger.warn(`⚠  Proxy route /${r.path} (${r.upstream?.host}:${r.upstream?.port}): tls_insecure is on, the upstream certificate is not verified`);
   }
+}
+for (const r of passthroughRoutes) {
+  logger.info(
+    `Pass-through: ${r.host} -> ${r.upstream?.host}:${r.upstream?.port} (PROXY: ${r.sendProxyProtocol}${
+      r.sendProxyProtocol === 'none' ? '' : `, fields: ${r.proxyFields.join(',')}`
+    })`
+  );
+}
+if (passthroughRoutes.length > 0) {
+  logger.info('Pass-through: TLS is not terminated for these hosts; client certificates reach the upstream untouched');
 }
 if (config.adminPanelDisabled) {
   logger.info(
