@@ -139,6 +139,11 @@ async function ensureSub(root: string, name: string): Promise<string> {
   if (!st.isDirectory()) throw new ImportError('IO');
   return p;
 }
+const journalExists = (root: string) =>
+  fs.lstat(path.join(workDir(root), 'journal')).then(
+    () => true,
+    (e: NodeJS.ErrnoException) => e.code !== 'ENOENT'
+  );
 const rmAll = (p: string) => fs.rm(p, { recursive: true, force: true });
 async function removeStaged(root: string): Promise<void> {
   await fs.rm(path.join(workDir(root), 'archive.tar.xz'), { force: true });
@@ -518,6 +523,14 @@ async function undoJournal(root: string): Promise<void> {
 const ignoreMissing = (e: NodeJS.ErrnoException) => {
   if (e.code !== 'ENOENT') throw e;
 };
+async function fsyncDir(p: string): Promise<void> {
+  const fh = await fs.open(p, fsc.O_RDONLY | fsc.O_DIRECTORY);
+  try {
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
 async function journaledMerge(
   root: string,
   work: string,
@@ -530,6 +543,8 @@ async function journaledMerge(
   for (const d of tree.dirs) if ((await inspectTarget(root, d.split('/'), true)) === 'blocked') throw new ImportError('BLOCKED');
   for (const f of tree.files) if ((await inspectTarget(root, f.split('/'), false)) === 'blocked') throw new ImportError('BLOCKED');
   const jh = await fs.open(journalPath, fsc.O_CREAT | fsc.O_EXCL | fsc.O_WRONLY | fsc.O_NOFOLLOW, 0o600);
+  await fsyncDir(work).catch(() => {});
+  const touched = new Set<string>([work, trash, stage]);
   let overwritten = 0;
   const log = async (line: string) => {
     await jh.write(line + '\n');
@@ -562,7 +577,9 @@ async function journaledMerge(
       }
       await log(`P ${f}`);
       await env.fsOps.rename(path.join(stage, f), abs);
+      touched.add(path.dirname(abs)).add(path.dirname(path.join(stage, f)));
     }
+    for (const d of touched) await fsyncDir(d).catch(() => {});
     await log('COMMIT');
   } catch (e) {
     await jh.close().catch(() => {});
@@ -588,6 +605,8 @@ export async function apply(root: string, confirmText: string, signal?: AbortSig
   const work = workDir(root);
   const stage = path.join(work, 'stage');
   try {
+    // A kept journal means a failed rollback: trash/ and stage/ hold the only copies, recover() needs them.
+    if (await journalExists(root)) throw new ImportError('ROLLBACK_FAILED');
     const staged = requireStaged();
     const analysis = state.analysis;
     if (!analysis || analysis.status === 'invalid') throw new ImportError('NOT_ANALYZED');
@@ -644,7 +663,7 @@ export async function apply(root: string, confirmText: string, signal?: AbortSig
   } catch (e) {
     const code = e instanceof ImportError ? e.code : 'IO';
     state.lastResult = { at: env.now(), code };
-    if (code !== 'ROLLBACK_FAILED') {
+    if (code !== 'ROLLBACK_FAILED' && !(await journalExists(root))) {
       await rmAll(stage).catch(() => {});
       await rmAll(path.join(work, 'trash')).catch(() => {});
     }
@@ -658,6 +677,7 @@ export async function apply(root: string, confirmText: string, signal?: AbortSig
 export async function discard(root: string): Promise<void> {
   lock('apply');
   try {
+    if (await journalExists(root)) throw new ImportError('ROLLBACK_FAILED');
     await removeStaged(root);
     await rmAll(path.join(workDir(root), 'stage'));
   } finally {

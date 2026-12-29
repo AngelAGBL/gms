@@ -219,6 +219,36 @@ test('recover() undoes journals cut after D, B and P lines (and a partial line)'
   assert.equal(fs.existsSync(path.join(work(), 'upload-ab.part')), false);
   await recover(path.join(tmp, 'does-not-exist'));
 });
+test('after ROLLBACK_FAILED a further apply or discard keeps trash/ and the journal, and recover() restores', async () => {
+  makeSite();
+  const before = hashTree();
+  const count = injectFail(0, 'once');
+  await go(archive());
+  const total = count();
+  fs.rmSync(root, { recursive: true });
+  resetState();
+  fs.mkdirSync(root);
+  makeSite();
+  injectFail(total - 2, 'crash');
+  const a = await analyzed(archive());
+  assert.equal(await failCode(apply(root, `import ${a.sha8}`)), 'ROLLBACK_FAILED');
+  const snap = () => ({
+    journal: fs.readFileSync(path.join(work(), 'journal'), 'utf-8'),
+    trash: fs.readdirSync(path.join(work(), 'trash')).sort(),
+    stage: fs.existsSync(path.join(work(), 'stage')),
+  });
+  const first = snap();
+  assert.ok(first.trash.length > 0, 'trash holds originals');
+  for (const text of ['wrong', `import ${a.sha8}`]) {
+    assert.equal(await failCode(apply(root, text)), 'ROLLBACK_FAILED');
+    assert.deepEqual(snap(), first);
+  }
+  assert.equal(await failCode(discard(root)), 'ROLLBACK_FAILED');
+  assert.deepEqual(snap(), first);
+  env.fsOps = { ...realOps };
+  await recover(root);
+  assert.equal(hashTree(), before);
+});
 test('recover() leaves a committed journal alone and keeps backups', async () => {
   makeSite();
   await go(archive());

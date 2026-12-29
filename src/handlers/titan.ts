@@ -247,7 +247,8 @@ export async function handleTitan(
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
     const maxSize = isImport ? config.import.maxSize : config.titanMaxSize;
-    if (req.size > maxSize || (isImport && req.size === 0)) {
+    if (isImport && req.size === 0) return reply(StatusCode.BAD_REQUEST, 'Bad Request: empty archive');
+    if (req.size > maxSize) {
       return reply(StatusCode.BAD_REQUEST, `Bad Request: size exceeds limit of ${maxSize}`);
     }
 

@@ -214,6 +214,10 @@ async function backupDownload(c: ImportCtx, name: string): Promise<void> {
   }
   const { stream } = opened;
   c.send(StatusCode.SUCCESS, 'application/x-xz');
+  if (c.socket.destroyed) {
+    stream.destroy();
+    return;
+  }
   await new Promise<void>((resolve) => {
     stream.on('error', () => {
       c.socket.destroy();
