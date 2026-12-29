@@ -52,6 +52,14 @@ routes:
   assert.equal(p.tlsFingerprint, FP.replaceAll(':', ''));
   assert.equal(validateRoutes(fc.routes, ctx).length, 3);
 });
+test('proxy_fields: default and valid lists', () => {
+  const base = 'routes:\n  - type: proxy\n    upstream: gemini://x\n';
+  assert.deepEqual(parseConfigFile(base).routes[0].proxyFields, ['client_ip']);
+  assert.deepEqual(parseConfigFile(base + '    send_proxy_protocol: v2\n').routes[0].proxyFields, ['client_ip']);
+  const all = 'client_ip, client_port, sni, tls_version, tls_cipher, client_cert_cn, client_cert_fingerprint';
+  assert.deepEqual(parseConfigFile(`${base}    send_proxy_protocol: v2\n    proxy_fields: [${all}]\n`).routes[0].proxyFields, all.split(', '));
+  assert.deepEqual(parseConfigFile(`${base}    send_proxy_protocol: v1\n    proxy_fields: [client_port, client_ip]\n`).routes[0].proxyFields, ['client_port', 'client_ip']);
+});
 test('empty files and empty mappings change nothing', () => {
   for (const t of ['', '# only a comment\n', '{}', 'server: {}\nroutes: []']) {
     const fc = parseConfigFile(t);
@@ -103,6 +111,17 @@ test('invalid files name the key', () => {
     [`routes:\n  - type: proxy\n    upstream: gemini://x\n    tls_fingerprint: "${FP}"\n    tls_insecure: true`, /tls_fingerprint: cannot be combined/],
     ['routes:\n  - type: proxy\n    upstream: gemini://x\n    timeout_ms: 60001', /timeout_ms/],
     ['routes:\n  - type: proxy\n    upstream: gemini://x\n    max_response_bytes: 268435457', /max_response_bytes/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    proxy_fields: [client_ip]', /proxy_fields: requires send_proxy_protocol/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: none\n    proxy_fields: [client_ip]', /proxy_fields: requires send_proxy_protocol/],
+    ['routes:\n  - type: static\n    proxy_fields: [client_ip]', /proxy_fields: only allowed when type is proxy/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: []', /proxy_fields: must be a non-empty list/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: client_ip', /proxy_fields: must be a non-empty list/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: [a, b, c, d, e, f, g, h, i]', /proxy_fields: must be a non-empty list of at most 8/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: [client_ip, client_ip]', /proxy_fields\[1\]: duplicate field "client_ip"/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: [nope]', /proxy_fields\[0\]: unknown field "nope" \(allowed: client_ip, client_port, sni, tls_version/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v2\n    proxy_fields: [1]', /proxy_fields\[0\]/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v1\n    proxy_fields: [client_ip, sni]', /proxy_fields\[1\]: "sni" needs send_proxy_protocol: v2/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v1\n    proxy_fields: [client_cert_fingerprint]', /proxy_fields\[0\]/],
     ['a: [1\n', /invalid YAML/],
     ['a: 1\na: 2\n', /invalid YAML/],
   ];

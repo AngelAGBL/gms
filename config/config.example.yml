@@ -40,6 +40,8 @@ routes:
     type: proxy
     upstream: gemini://wiki.example.net
     send_proxy_protocol: v2
+    # Optional: what the header carries (default [client_ip]). v2 only for anything but ip/port.
+    # proxy_fields: [client_ip, client_port, sni, tls_version, tls_cipher, client_cert_cn, client_cert_fingerprint]
   # Last resort for a self-signed upstream you cannot pin: no verification at all (logged at startup).
   # - path: /lab
   #   type: proxy

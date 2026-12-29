@@ -10,7 +10,9 @@ import {
   UPSTREAM_IDLE_TIMEOUT_MS,
   UPSTREAM_TOTAL_TIMEOUT_MS,
 } from '../constants.ts';
-import { buildProxyV1Header, buildProxyV2Header } from '../protocol/proxy.ts';
+import { normalizeFingerprint } from '../config/common.ts';
+import { getConnInfo } from '../protocol/conn-info.ts';
+import { buildUpstreamProxyHeader } from '../protocol/proxy.ts';
 import { sanitizeLabel } from '../utils/safe-path.ts';
 import type { SiteRoute } from './site-routes.ts';
 export interface UpstreamRequest {
@@ -108,8 +110,23 @@ export function proxyToUpstream(client: ClientSocket, route: SiteRoute, req: Ups
     raw.on('error', (e: NodeJS.ErrnoException) => finish(e.code ?? 'error'));
     raw.once('connect', () => {
       if (route.sendProxyProtocol !== 'none') {
-        const build = route.sendProxyProtocol === 'v1' ? buildProxyV1Header : buildProxyV2Header;
-        raw!.write(build({ src: req.clientAddress, dst: raw!.remoteAddress ?? up.host, srcPort: 0, dstPort: up.port }));
+        // Values are sent upstream only: never logged.
+        const cert = client.getPeerCertificate();
+        const hasCert = !!cert && typeof cert.fingerprint256 === 'string';
+        const info = getConnInfo(client);
+        raw!.write(
+          buildUpstreamProxyHeader(route.sendProxyProtocol, route.proxyFields, {
+            clientIp: req.clientAddress,
+            clientPort: info?.port ?? 0,
+            dst: raw!.remoteAddress ?? up.host,
+            dstPort: up.port,
+            sni: client.servername || undefined,
+            tlsVersion: client.getProtocol() ?? undefined,
+            tlsCipher: client.getCipher()?.name,
+            certCn: hasCert && typeof cert.subject?.CN === 'string' ? cert.subject.CN : undefined,
+            certFingerprint: hasCert ? (normalizeFingerprint(cert.fingerprint256) ?? undefined) : undefined,
+          })
+        );
       }
       const pinned = route.tlsFingerprint !== undefined;
       secure = tls.connect({

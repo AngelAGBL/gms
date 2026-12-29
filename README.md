@@ -332,13 +332,27 @@ Wildcard and catch-all routes only apply to hosts that are not in `DOMAINS`; lis
     type: proxy
     upstream: gemini://backend.internal:1965   # required: gemini://host[:port], no credentials, path, query or fragment
     send_proxy_protocol: none     # none (default) | v1 | v2: PROXY header sent TO the upstream
+    proxy_fields: [client_ip]     # fields in that header (needs v1/v2); default [client_ip]
     tls_fingerprint: "AB:CD:..."  # SHA-256 pin of the upstream certificate
     tls_insecure: false           # true = no verification (excludes tls_fingerprint)
     timeout_ms: 10000             # connect + response header; 100..60000
     max_response_bytes: 10485760  # 1024..268435456
 ```
 - **Request sent upstream:** `gemini://<upstream host[:port]>/<original path>?<original query>`. If it exceeds 1024 bytes the client gets `59`. Only that line is sent. The client certificate is not forwarded (TLS ends at this server) and the client address reaches the upstream only through `send_proxy_protocol`.
-- **Incoming vs outgoing PROXY:** `server.proxy_protocol` (`PROXY`) makes this server accept a PROXY header from a load balancer in front of it. `send_proxy_protocol` makes it send one to the upstream, carrying the real client address (already resolved from the incoming header, if any), source port 0 and the upstream as destination. The header is written before the TLS handshake. An unknown source address gives `PROXY UNKNOWN` (v1) or a LOCAL header (v2).
+- **Incoming vs outgoing PROXY:** `server.proxy_protocol` (`PROXY`) makes this server accept a PROXY header from a load balancer in front of it. `send_proxy_protocol` makes it send one to the upstream, carrying the real client address (already resolved from the incoming header, if any), source port 0 and the upstream as destination. `proxy_fields` changes what it carries. The header is written before the TLS handshake. An unknown source address gives `PROXY UNKNOWN` (v1) or a LOCAL header (v2).
+- **`proxy_fields`:** list (1 to 8 names, no duplicates) of what the PROXY header carries. Without it the header is exactly the one described above (`[client_ip]`). An unselected address is sent as the unspecified address of the upstream's family (`0.0.0.0` or `::`) and an unselected port as 0. TLVs are written in a fixed order (`0x02`, `0x20`, `0xE0`) whatever the list order, and a TLV is left out when its value is unknown (for example no SNI, or no client certificate).
+
+  | Field | Header content | v1 |
+  | --- | --- | --- |
+  | `client_ip` | source address | yes |
+  | `client_port` | real source port of the client | yes |
+  | `sni` | `PP2_TYPE_AUTHORITY` `0x02`, lowercase server name sent by the client | no |
+  | `tls_version` | `PP2_TYPE_SSL` `0x20` with sub-TLV `0x21` (`TLSv1.3`) | no |
+  | `tls_cipher` | `PP2_TYPE_SSL` `0x20` with sub-TLV `0x23` (cipher name) | no |
+  | `client_cert_cn` | `PP2_TYPE_SSL` `0x20` with sub-TLV `0x22` (certificate CN, cut at 255 bytes) | no |
+  | `client_cert_fingerprint` | custom TLV `0xE0` (application range, not a standard type): SHA-256 of the client certificate as 64 uppercase hex characters, no colons | no |
+
+  With `send_proxy_protocol: v1` only `client_ip` and `client_port` are allowed (v1 has no TLVs). The `0x20` TLV carries `client` flags `0x01` (SSL) plus `0x02` when a client certificate was presented, and `verify` = 1 because this server does not validate client certificates against a CA: the upstream must not treat them as verified. Fingerprint and CN are sent only to the upstream you configured and are never logged. Only list the fields the upstream needs.
 - **TLS verification:** by default the upstream certificate is checked against the system CAs, including the host name. Gemini servers are usually self-signed, so pin them: `tls_fingerprint` accepts a connection only if the SHA-256 fingerprint of the certificate presented equals the pin (compared in constant time). This is trust-on-first-use made explicit and is the recommended mode: `openssl s_client -connect host:1965 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256`. `tls_insecure: true` turns verification off completely and logs a warning at startup; use it only on a trusted network. No client certificate is presented to the upstream.
 - **Limits and errors:** a failure to connect, a TLS or pin failure, a timeout, an invalid answer (it must start with a status `10` to `69`, `<STATUS> <META>\r\n`, at most 1029 bytes) or an unreachable upstream answers `43 Upstream unavailable` without detail. More than 64 requests in flight to upstreams answer `41`. Header wait is `timeout_ms`, an idle upstream is cut after 30 s, a whole response after 120 s, and a body larger than `max_response_bytes` is cut (the status line was already sent). A client that disconnects closes the upstream connection.
 - **SSRF and loops:** only the listed upstreams can be reached, the client never chooses host or port, and redirects (`3x`) are relayed to the client, never followed. Startup rejects an upstream that is this server (same port and one of your domains or a loopback address). A cycle through two servers that proxy to each other cannot be detected; the cap of 64 upstream requests bounds it, so do not configure one.

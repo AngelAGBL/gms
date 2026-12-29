@@ -3,6 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { ConfigError, normalizeFingerprint } from './common.ts';
+import { DEFAULT_PROXY_FIELDS, PROXY_FIELDS, V1_FIELDS, type ProxyField } from './proxy-fields.ts';
 /** Config files larger than this are refused. */
 export const MAX_CONFIG_BYTES = 256 * 1024;
 export const MAX_ROUTES = 64;
@@ -39,6 +40,8 @@ export interface FileRoute {
   /** Proxy only: normalized upstream. */
   upstream?: { host: string; port: number };
   sendProxyProtocol: SendProxy;
+  /** Proxy only: fields carried in the PROXY header (default: client_ip). */
+  proxyFields: readonly ProxyField[];
   /** Proxy only: pinned SHA-256 fingerprint (64 uppercase hex). */
   tlsFingerprint?: string;
   tlsInsecure: boolean;
@@ -182,7 +185,7 @@ function parseUpstream(v: unknown, src: string, key: string): { host: string; po
   }
   return { host, port };
 }
-const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes'];
+const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'proxy_fields', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes'];
 function parseRoute(v: unknown, src: string, key: string): FileRoute {
   const o = asObject(v, src, key);
   checkKeys(o, ['host', 'path', 'type', 'root', ...PROXY_ONLY], src, key);
@@ -194,6 +197,7 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
     path: o.path === undefined ? '' : parsePrefix(o.path, src, `${key}.path`, true),
     type,
     sendProxyProtocol: 'none',
+    proxyFields: DEFAULT_PROXY_FIELDS,
     tlsInsecure: false,
     timeoutMs: DEFAULT_UPSTREAM_TIMEOUT_MS,
     maxResponseBytes: DEFAULT_UPSTREAM_MAX_BYTES,
@@ -216,6 +220,21 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
       throw fail(src, `${key}.send_proxy_protocol`, 'must be none, v1 or v2');
     }
     route.sendProxyProtocol = o.send_proxy_protocol as SendProxy;
+  }
+  if (o.proxy_fields !== undefined) {
+    const k = `${key}.proxy_fields`;
+    if (route.sendProxyProtocol === 'none') throw fail(src, k, 'requires send_proxy_protocol: v1 or v2');
+    const names = asList(o.proxy_fields, src, k, 8).map((f, i) => asString(f, src, `${k}[${i}]`, 64));
+    names.forEach((f, i) => {
+      if (!(PROXY_FIELDS as readonly string[]).includes(f)) {
+        throw fail(src, `${k}[${i}]`, `unknown field "${f}" (allowed: ${PROXY_FIELDS.join(', ')})`);
+      }
+      if (names.indexOf(f) !== i) throw fail(src, `${k}[${i}]`, `duplicate field "${f}"`);
+      if (route.sendProxyProtocol === 'v1' && !V1_FIELDS.includes(f as ProxyField)) {
+        throw fail(src, `${k}[${i}]`, `"${f}" needs send_proxy_protocol: v2 (v1 carries only ${V1_FIELDS.join(', ')})`);
+      }
+    });
+    route.proxyFields = names as ProxyField[];
   }
   if (o.tls_insecure !== undefined) {
     if (typeof o.tls_insecure !== 'boolean') throw fail(src, `${key}.tls_insecure`, 'must be true or false');
