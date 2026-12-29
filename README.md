@@ -11,6 +11,9 @@ A dead simple gemini server-side framework written in TypeScript with Bun, featu
 - 🐳 Fully containerized with Docker Compose
 - 🔒 TLS/SSL support with client certificate authentication
 - 🛡️ Built-in security: DoS protection, request size limits, timeouts
+- 🧭 Optional YAML config file: host/path routes for static and dynamic content and a reverse proxy to Gemini upstreams
+- 🕵 Renamable admin URL prefix (`ADMIN_PATH`, default `admin`)
+- 🐳 Rootless container image (non-root user `node`)
 - ⚡ Fast and lightweight with Bun runtime
 
 ## Quick Start
@@ -24,7 +27,7 @@ docker compose up -d
 ```
 
 This will start:
-- Gemini server on port 1965 (with PROXY mode enabled)
+- Gemini server on port 1965 (PROXY mode is off unless you set `PROXY`)
 - MongoDB for comments storage
 
 View logs:
@@ -62,6 +65,8 @@ bun run dev
 
 ```tree
 .
+├── config/
+│   └── config.example.yml # Sample server configuration file
 ├── public/                 # Static files and Gemini content
 │   ├── index.gmi          # Homepage
 │   └── *.gmi              # Your Gemini pages
@@ -72,29 +77,34 @@ bun run dev
 │   ├── config/            # Configuration
 │   │   ├── database.ts    # MongoDB connection
 │   │   ├── logger.ts      # Logging setup
-│   │   └── server.ts      # Server/env configuration
+│   │   ├── server.ts      # Server/env configuration (env > config file > default)
+│   │   ├── file.ts        # config.yml loader and strict schema validation
+│   │   └── common.ts      # ConfigError, fingerprint normalization
 │   ├── protocol/          # Transport layer
 │   │   ├── tls.ts         # TLS options and certificate reload
-│   │   ├── proxy.ts       # PROXY protocol v1/v2 parsing
+│   │   ├── proxy.ts       # PROXY protocol v1/v2 parsing and building
 │   │   └── connection.ts  # TLS socket + PROXY connection handling
 │   ├── handlers/          # Request handling
 │   │   ├── request.ts     # Main router
 │   │   ├── static.ts      # Static file serving + comments
 │   │   ├── dynamic.ts     # Dynamic routes (modules + scripts)
 │   │   ├── titan.ts       # Titan uploads
-│   │   ├── admin.ts       # /admin CMS panel (routing, auth)
+│   │   ├── admin.ts       # Admin CMS panel under ADMIN_PATH (routing, auth)
 │   │   ├── admin/         # Panel pages and actions
 │   │   │   ├── ui.ts          # Shared helpers, page chrome, audit
 │   │   │   ├── files.ts       # File browser and raw view
-│   │   │   ├── actions.ts     # /admin/do/* write actions
+│   │   │   ├── actions.ts     # <ADMIN_PATH>/do/* write actions
 │   │   │   ├── accounts.ts    # Users and comments pages
 │   │   │   └── monitoring.ts  # Status, log, stats, backup, help
-│   │   └── logs.ts        # /admin/logs (hub, live, history)
+│   │   └── logs.ts        # <ADMIN_PATH>/logs (hub, live, history)
 │   ├── runtime/           # Dynamic route resolution + execution
 │   │   ├── routing.ts     # SvelteKit-style route matching
-│   │   └── scripts.ts     # Runs .py/.sh/.bash/.zsh routes
+│   │   ├── scripts.ts     # Runs .py/.sh/.bash/.zsh routes
+│   │   ├── site-routes.ts # Config-file routes: validation, host/path matching, root rewrite
+│   │   └── upstream.ts    # Reverse proxy to Gemini upstreams
 │   ├── templates/         # Templating
-│   │   └── handlebars.ts  # Built-in + user Handlebars helpers
+│   │   ├── handlebars.ts  # Built-in + user Handlebars helpers
+│   │   └── render.ts      # Render passes, include/feed disk I/O
 │   ├── services/          # Business logic
 │   │   ├── comments.ts    # Comments management
 │   │   ├── auth.ts        # Token/certificate auth, Titan rate limit, audit log
@@ -114,6 +124,7 @@ bun run dev
 │       ├── safe-path.ts   # Path confinement to public/
 │       ├── i18n.ts        # Admin UI texts (es/en)
 │       └── validation.ts  # Request/domain validation
+├── Containerfile          # Rootless image (user node)
 └── compose.yml            # Docker Compose configuration
 ```
 
@@ -196,7 +207,11 @@ ignored):
   left out. `limit` defaults to 50 and is capped at 200.
 
 Disk helpers share the same limits: at most 64 disk operations per page (the
-rest render nothing) and 1000 directory entries read per listing.
+rest render nothing) and 1000 directory entries read per listing. A directory
+listing only inspects (`lstat`) the `.gmi` files it needs, and `feed` reads at
+most 200 titles (4 KiB each), so one page costs a bounded amount of disk work.
+`feed` and `listGmiFiles` percent-encode spaces, control characters and `%` in
+file names inside the link URL, so a file name can never break a link line.
 
 Comparison and logic helpers, for use inside `{{#if}}`:
 
@@ -226,6 +241,10 @@ Current date: {{date}}
 ## Configuration
 
 ### Environment Variables
+- `DOMAINS` - Comma-separated host names this server answers for (default: `localhost`; other hosts get `53`)
+- `PORT` - Listening port (default: `1965`)
+- `PUBLIC_DIR` - Directory with the site (default: `public`)
+- `CONFIG_FILE` - Path of the YAML configuration file (default: `/config/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
 
 - `MONGO_URL` - Full MongoDB connection URL. When set, `MONGO_HOST`, `MONGO_USER` and `MONGO_PASS` are ignored
 - `MONGO_HOST` - MongoDB `host[:port]` (default: `mongo:27017`)
@@ -238,6 +257,7 @@ Current date: {{date}}
   - When enabled, the server parses PROXY headers then establishes TLS
   - Client certificates (mTLS) are fully supported
 - `PROXY_TRUSTED_SOURCES` - Comma-separated IPs and CIDRs (`10.0.0.1, 192.168.0.0/16, ::1`) allowed to send a PROXY header. With `PROXY=true`, a connection from any other socket address is closed. **Set it whenever `PROXY=true`**: without it any client can forge its address (used for rate limits and per-address caps). Unset keeps the old behavior (trust every source); invalid entries are ignored with a warning
+- `ADMIN_PATH` - URL prefix of the admin panel (default: `admin`, so `gemini://host/admin`). Use it to move the panel off a well-known path, for example `ADMIN_PATH=$(openssl rand -hex 12)`. It must be one segment of 1 to 64 characters from `A-Z a-z 0-9 _ -`; leading and trailing whitespace is trimmed. A value that is set but empty, or has a `/`, a dot, a `%`, a space or non-ASCII characters, stops the server at startup with `Configuration error: ADMIN_PATH ...`. Unset keeps `admin`. The prefix drives every panel URL: pages, links and redirects, the Titan paths (`titan://host/<ADMIN_PATH>/view/<path>`, `titan://host/<ADMIN_PATH>/import`), backup, import and log URLs, the reserved root folder in `public/` and the help texts. Examples in this README use the default `admin`. When it is changed, `/admin` is an ordinary path: it is served from `public/admin` if that exists and otherwise answers `51`, and Titan to `/admin/...` is a normal upload. A route in the config file cannot start with the admin prefix. Matching is exact-case; a root `public/<ADMIN_PATH>` entry (any case) is shadowed and never served. This only hides the URL: anyone who guesses it still needs an authorized client certificate, which stays the real protection. It is read from the environment only, not from the config file
 - `ADMIN_TOKEN` - Shared secret (min. 16 characters) for Titan uploads only (`token=`). It never opens `/admin`. Shorter values are ignored. Generate one with `openssl rand -hex 24`
 - `ADMIN_CERT_FINGERPRINTS` - Comma-separated SHA-256 fingerprints of client certificates allowed to use `/admin` (the only way in) and Titan (`AB:CD:...` or plain hex)
 - `TITAN_MAX_SIZE` - Maximum Titan upload body in bytes (default: `10485760`, hard cap 512 MiB)
@@ -266,6 +286,52 @@ Current date: {{date}}
 - `IMPORT_ALLOW_ROUTE_FILES` - Only the literal `true` lets an imported archive write `+name` route files and `.styles`/`.matchers` modules (default: `false`). **Risk: those files are code that the server runs, so enabling this gives remote code execution on the server to anyone holding an administrator certificate (or a stolen one).** Read at startup only. Leave it off unless you import your own trusted archives
 - `TLS_RELOAD_INTERVAL_MS` - How often the key and certificate files are checked for changes (default: `10000`, min `100`, max `3600000`; `0` disables reloading)
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
+
+### Configuration file
+The server reads an optional YAML file from `/config/config.yml` (override with `CONFIG_FILE`). It is meant to be mounted read-only (`./config:/config:ro,z`). A sample with comments is in [`config/config.example.yml`](config/config.example.yml).
+- **Missing file:** the server behaves exactly as without the feature (a warning is logged only when `CONFIG_FILE` was set explicitly).
+- **Invalid file:** startup stops with `Configuration error: config.yml: <key.path>: <reason>` and exit code 1. This covers unreadable files, directories, files over 256 KiB, YAML errors (aliases are limited to 10, duplicate keys are errors), unknown keys (typos do not silently disable a setting), wrong types and out-of-range values. The message never echoes file content.
+- **Secrets stay in the environment:** `ADMIN_PATH`, `ADMIN_TOKEN`, `ADMIN_CERT_FINGERPRINTS`, the MongoDB settings and the TLS paths are not accepted in the file.
+
+```yaml
+server:                       # every key optional
+  domains: [example.org]      # = DOMAINS
+  port: 1965                  # = PORT
+  language: en                # = LANGUAGE
+  public_dir: public          # = PUBLIC_DIR
+  proxy_protocol: false       # = PROXY: accept an INCOMING PROXY header
+  proxy_trusted_sources: [10.0.0.0/8]   # = PROXY_TRUSTED_SOURCES
+routes:                       # at most 64, first match wins, in file order
+  - host: example.org         # optional; must be one of the served domains. Default: all
+    path: /blog               # optional path prefix (default "/"), matched on whole segments
+    type: files               # files (default) | static | dynamic | proxy
+    root: sites/blog          # optional, not for proxy: a subdirectory of public/
+```
+
+**Precedence for `server`:** environment variable, then file, then built-in default. A variable counts as set when it is non-empty (`PROXY` when it is defined at all), so `PROXY=false` overrides `proxy_protocol: true`. Existing environment-only deployments are unchanged. `routes` exist only in the file.
+
+**Static and dynamic content.** Without `routes`, requests are served as before: dynamic routes first, then static files from `public/`. A route that matches host and path (`/blog` matches `/blog` and `/blog/x`, not `/blogger`) decides what may answer:
+- `files` serves dynamic routes and then static files, `static` only static files, `dynamic` only dynamic routes (`+name` modules and scripts). An unanswered request is `51`.
+- `root` makes the route serve `public/<root>/...`: the prefix is replaced by `root` (`/blog/post.gmi` becomes `sites/blog/post.gmi`; `/blog` becomes `sites/blog/`, which serves its `index.gmi`). Without `root` the path is unchanged and `path` only restricts which handler answers. With `root`, `{{path}}` in templates is the rewritten path. `root` and `path` may not contain `..`, reserved names (`+name`, `.styles.*`, `.matchers.*`, `.tmp-titan-*`) or the admin prefix, and are limited to letters, digits and `. _ ~ -`. Routes never expose reserved files and never shadow the admin panel, which is matched first. Titan is not affected by routes.
+
+**Reverse proxy (`type: proxy`).** The server forwards the request to a Gemini server (`gemini://`) that you list in the file and relays the answer. The upstream is the only server reachable, whatever the client sends.
+
+```yaml
+  - path: /gemlog
+    type: proxy
+    upstream: gemini://backend.internal:1965   # required: gemini://host[:port], no credentials, path, query or fragment
+    send_proxy_protocol: none     # none (default) | v1 | v2: PROXY header sent TO the upstream
+    tls_fingerprint: "AB:CD:..."  # SHA-256 pin of the upstream certificate
+    tls_insecure: false           # true = no verification (excludes tls_fingerprint)
+    timeout_ms: 10000             # connect + response header; 100..60000
+    max_response_bytes: 10485760  # 1024..268435456
+```
+- **Request sent upstream:** `gemini://<upstream host[:port]>/<original path>?<original query>`. If it exceeds 1024 bytes the client gets `59`. Only that line is sent. The client certificate is not forwarded (TLS ends at this server) and the client address reaches the upstream only through `send_proxy_protocol`.
+- **Incoming vs outgoing PROXY:** `server.proxy_protocol` (`PROXY`) makes this server accept a PROXY header from a load balancer in front of it. `send_proxy_protocol` makes it send one to the upstream, carrying the real client address (already resolved from the incoming header, if any), source port 0 and the upstream as destination. The header is written before the TLS handshake. An unknown source address gives `PROXY UNKNOWN` (v1) or a LOCAL header (v2).
+- **TLS verification:** by default the upstream certificate is checked against the system CAs, including the host name. Gemini servers are usually self-signed, so pin them: `tls_fingerprint` accepts a connection only if the SHA-256 fingerprint of the certificate presented equals the pin (compared in constant time). This is trust-on-first-use made explicit and is the recommended mode: `openssl s_client -connect host:1965 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256`. `tls_insecure: true` turns verification off completely and logs a warning at startup; use it only on a trusted network. No client certificate is presented to the upstream.
+- **Limits and errors:** a failure to connect, a TLS or pin failure, a timeout, an invalid answer (it must start with a status `10` to `69`, `<STATUS> <META>\r\n`, at most 1029 bytes) or an unreachable upstream answers `43 Upstream unavailable` without detail. More than 64 requests in flight to upstreams answer `41`. Header wait is `timeout_ms`, an idle upstream is cut after 30 s, a whole response after 120 s, and a body larger than `max_response_bytes` is cut (the status line was already sent). A client that disconnects closes the upstream connection.
+- **SSRF and loops:** only the listed upstreams can be reached, the client never chooses host or port, and redirects (`3x`) are relayed to the client, never followed. Startup rejects an upstream that is this server (same port and one of your domains or a loopback address). A cycle through two servers that proxy to each other cannot be detected; the cap of 64 upstream requests bounds it, so do not configure one.
+- **Logs:** one line per proxied request with host, path (no query), upstream `host:port` and status. The generic `Requested:` line is not written for proxy routes. The query, client certificate details and upstream error text are never logged.
 
 ### TLS certificate reload
 When the files named by `TLS_KEY` / `TLS_CERT` change, the server loads the new pair without a restart. Connections already open keep working with the certificate they negotiated; new connections get the new one. It works in normal mode (the server's secure context is replaced) and with `PROXY=true` (each connection is built from the current options). An expired or not-yet-valid certificate is still applied (Gemini clients trust on first use) but logs a warning at startup and on reload. Look for `TLS certificate reloaded (expires ..., SHA-256 ...)` in the log; only the public certificate's expiry date and fingerprint are logged, never the key.
@@ -336,7 +402,21 @@ The `compose.yml` file defines:
 - Gemini server connected to MongoDB
 - Private network for secure communication
 
+The `gemini` service is hardened: it runs as a non-root user, with `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]` and `no-new-privileges`. `./config` is mounted at `/config` read-only for the [configuration file](#configuration-file); put your `config.yml` there (the repository's `config/` folder holds `config.example.yml`; copy it to `config/config.yml`).
+
+### Rootless container
+The image never runs as root. `Containerfile` creates `/app/public`, `/app/certs` and `/config` owned by the base image's `node` user (uid/gid `1000`) and ends with `USER node`. The server listens on port 1965 (not privileged), so no capability is needed (`cap_drop: [ALL]`).
+- **Writes:** the server writes only to `public/` (uploads, edits, the import work folder `public/.tmp-titan-import`) and, for dynamic scripts, to `/tmp`. Backup and import stream through pipes and use nothing else. That is why the root file system can be read-only (`read_only: true`) with a `tmpfs` on `/tmp`. Keep `./public` writable.
+- **Bind-mount ownership** is up to you, because the container user is uid 1000:
+  - Docker: `chown -R 1000:1000 public` and make the key readable by uid 1000 (`chown 1000:1000 certs/server.key` or `chmod 644`).
+  - Rootless podman: your host user is root inside the user namespace, so uid 1000 is a sub-uid. Either `podman unshare chown -R 1000:1000 public`, or run with `--userns=keep-id:uid=1000,gid=1000` so your own uid maps to 1000 and no chown is needed.
+  - Keep `:z` (SELinux relabel) on every bind mount, as in `compose.yml`. Certificates and the config directory are mounted read-only (`:ro,z`).
+- **Named volumes** inherit the ownership of the image folders, so they work without any chown.
+- If you change the user (`user:` in compose), keep `/app/public` writable by it.
+- `python3`, `bash`, `zsh`, `tar` and `xz` stay installed for dynamic scripts and backup.
+
 ## Titan uploads
+The prefix `admin` here and in the sections below is the default of `ADMIN_PATH`; use your value if you changed it.
 
 Titan (`titan://`, same port as Gemini) uploads or replaces files in `public/`.
 Request: `titan://host/path;mime=TYPE;size=N;token=TOKEN` + CRLF, followed by exactly `N` bytes.
@@ -382,6 +462,7 @@ node scripts/titan-client.ts titan --path /img/logo.png --file ./logo.png --mime
 A client certificate fingerprint: `openssl x509 -in client.crt -noout -fingerprint -sha256`.
 
 ## Admin panel (/admin)
+The URL prefix is `ADMIN_PATH` (default `admin`); every `/admin` below means `/<ADMIN_PATH>`.
 A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and links). The UI follows `LANGUAGE` (Spanish if it starts with `es`, English otherwise).
 - Access is by client certificate only: its SHA-256 fingerprint must be in `ADMIN_CERT_FINGERPRINTS` or stored as an administrator (see Users). There is no login, no token prompt, no session and no session id in any URL (a few action links carry the target of that action, such as a file path, a stored-administrator id or a rejected certificate's fingerprint prefix; none of them grants access). Open `gemini://host/admin`.
 - Without a certificate `/admin` answers `60`; with a certificate that is not an administrator, `61`. Many clients create a certificate on their own after a `60` and retry, so the second answer you see is `61`, not a prompt. Without valid fingerprints in `ADMIN_CERT_FINGERPRINTS` `/admin` is disabled (`50`, "set ADMIN_CERT_FINGERPRINTS"); `ADMIN_TOKEN` alone does not enable it.
@@ -451,6 +532,7 @@ The demo token is generated on your machine and passed only through the environm
 export ADMIN_TOKEN=$(openssl rand -hex 24)   # Titan token; keep it out of git
 export ADMIN_CERT_FINGERPRINTS=$(openssl x509 -in client.crt -noout -fingerprint -sha256 | cut -d= -f2)  # /admin access
 cp -r public /tmp/gms-public               # the demo writes here, so use a copy
+podman unshare chown -R 1000:1000 /tmp/gms-public   # the image runs as uid 1000 (see Rootless container)
 podman build -t gms .
 podman network create gms-demo
 podman run -d --name gms-demo-mongo --network gms-demo --network-alias mongo -v gms-demo-mongo:/data/db docker.io/library/mongo
@@ -461,7 +543,7 @@ echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin
 podman rm -f gms-demo gms-demo-mongo && podman network rm gms-demo && podman volume rm gms-demo-mongo
 ```
 
-The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
+Rootless podman: the key in `./certs` must be readable by uid 1000 (`chmod 644 certs/server.key`, or add `--userns=keep-id:uid=1000,gid=1000` to `podman run`). The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
 
 Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in `scripts/titan-client.ts`.
 
