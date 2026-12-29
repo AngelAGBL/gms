@@ -335,17 +335,10 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
     const name = L(e.name);
     const mark = dir === '' && isShadowedPath(e.name) ? ` ${t('shadowed')}` : '';
     if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/${mark}`);
-    else {
-      lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})${mark}`);
-      if (isViewable(e.name, e.size)) lines.push(`=> ${c.base}/view/${p} 👁 ${t('view_raw')}: ${name}`);
-    }
+    else lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})${mark}`);
   }
   lines.push(...navLinks(c));
   page(c.socket, lines);
-}
-/** Text files small enough for the unprocessed `view/` page. */
-function isViewable(name: string, size: number): boolean {
-  return getMimeType(name).startsWith('text/') && size <= VIEW_RAW_LIMIT;
 }
 async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, input: string): Promise<void> {
   const p = enc(rel);

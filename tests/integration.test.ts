@@ -212,7 +212,8 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.match(view.body.toString(), /```\nhello\nworld\nmore\n\n```/);
       const list = await A('/files/docs');
       assert.match(list.body.toString(), /files\/docs\/note\.gmi 📄 note\.gmi \(\d+ B\)/);
-      assert.match(list.body.toString(), /view\/docs\/note\.gmi 👁 (View raw|Ver sin procesar): note\.gmi/);
+      assert.ok(!list.body.toString().includes('/admin/view/'), 'listings carry no view raw links');
+      assert.match(view.body.toString(), /\/admin\/view\/docs\/note\.gmi 👁 (View raw|Ver sin procesar)/);
       assert.match((await A('/files/docs/note.gmi?done-write')).body.toString(), /✔ /);
       assert.ok(!(await A('/files/docs/note.gmi')).body.toString().includes('✔'));
       const root = (await A('/files/')).body.toString();
@@ -315,10 +316,9 @@ for (const mode of ['normal', 'proxy'] as const) {
       // New file in new directories, at the exact path.
       assert.equal((await T('/admin/view/n1/n2/new%20f.gmi', 'x', cert(adminCert))).status, 30);
       assert.equal(read('n1/n2/new f.gmi').toString(), 'x');
-      // Target below admin/ is allowed: it is a plain public/admin/... file.
-      assert.equal((await T('/admin/view/admin/inner.gmi', 'in', cert(adminCert))).status, 30);
-      assert.equal(read('admin/inner.gmi').toString(), 'in');
-      assert.equal(fs.existsSync(path.join(srv.pub, 'admin', 'view')), false);
+      // A target below admin/ would never be served: refused (see integration-listing tests).
+      assert.equal((await T('/admin/view/admin/inner.gmi', 'in', cert(adminCert))).status, 50);
+      assert.equal(fs.existsSync(path.join(srv.pub, 'admin')), false);
       assert.deepEqual(tmpLeft(), []);
       assert.match((await A('/log')).body.toString(), /titan-view-write tv\.gmi/);
     });

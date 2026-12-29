@@ -266,7 +266,7 @@ Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT
 - Certificate only. `token=` is ignored (and never rate-limited): without a certificate the answer is `60`, with a certificate that is not an administrator `61`. `/admin` must be enabled (otherwise `50`).
 - Same confinement and limits as plain Titan (`TITAN_MAX_SIZE`, timeouts, concurrency, atomic write, no symlinks, no `+name` route files, no `.styles`/`.matchers`). A missing file is created. The bytes are written verbatim; `mime` is accepted and ignored.
 - Success answers `30 gemini://host/admin/view/<path>`; the audit log records `titan-view-write` with the path.
-- `<path>` may itself start with `admin/` (it is then the file `public/admin/...`).
+- `<path>` may not start with `admin` (any case): that content would never be served, so it answers `50`.
 - Every other Titan path under `admin` (`/admin`, `/admin/files/...`, any case such as `/ADMIN/...`) answers `50` and writes nothing.
 
 | Status | Meaning |
@@ -303,9 +303,9 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
 - Upgrading from the token-login version: that version stored sessions in the MongoDB collection `admin_sessions`. Nothing uses it any more; remove it with `db.admin_sessions.drop()` if it exists.
 - With `PROXY=true` the certificate still comes from the TLS session terminated by this server, so it works the same (the proxy must pass TCP through untouched).
 - Routes (two for files, one convention):
-  - `files/<dir>/` lists a directory and shows its metadata (modified, counts, sizes).
+  - `files/<dir>/` lists a directory and shows its metadata (modified, counts, sizes). The listing has no "view raw" links; open the file to get them.
   - `files/<file>` shows a file: size, modified, MIME, a preview (text, up to 64 KiB) and actions (replace, append, rename, delete, view raw, open on the site).
-  - `view/<path>` is the raw file. Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
+  - `view/<path>` is the raw file (linked from the file page only). Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
   - `/admin/raw/...` and `/admin/dl/...` no longer exist and answer `51 Not Found`.
   - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
