@@ -79,3 +79,13 @@ export const UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
 export const MAX_UPSTREAM_HEADER = 1029;
 /** Max request line sent to an upstream (URL bytes without CRLF). */
 export const MAX_UPSTREAM_REQUEST = 1024;
+/** TLS pass-through (config-file `tls_mode: passthrough` routes). */
+/** Largest ClientHello buffer the SNI reader keeps (16384-byte handshake + record headers). */
+export const CLIENT_HELLO_MAX_BYTES = 20_480;
+/** Absolute time a client has to send a complete ClientHello. */
+export const CLIENT_HELLO_TIMEOUT_MS = 10_000;
+/** Connections peeking at a ClientHello plus relayed pass-through connections. */
+export const MAX_PASSTHROUGH_CONCURRENT = 256;
+/** Default and maximum client->upstream bytes per pass-through connection (`max_request_bytes`). */
+export const DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES = 16 * 1024 * 1024;
+export const MAX_PASSTHROUGH_MAX_REQUEST_BYTES = 512 * 1024 * 1024;
