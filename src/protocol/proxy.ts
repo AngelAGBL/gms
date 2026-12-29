@@ -59,6 +59,10 @@ export function parseProxyV2Header(buffer: Buffer): {
   }
 
   const family = (famProto & 0xf0) >> 4;
+  // A length shorter than the address block would read past the header.
+  if ((family === 0x01 && len < 12) || (family === 0x02 && len < 36)) {
+    return { info: null, headerLength };
+  }
   let info: ProxyInfo | null = null;
 
   if (family === 0x01) {
@@ -91,7 +95,9 @@ export interface ProxyHeaderAddresses {
   dstPort: number;
 }
 const normalizeIp = (addr: string): { family: 4 | 6; addr: string } | null => {
-  const a = addr.split('%')[0].replace(/^::ffff:/i, '');
+  const bare = addr.split('%')[0];
+  const mapped = bare.replace(/^::ffff:/i, '');
+  const a = net.isIPv4(mapped) ? mapped : bare;
   if (net.isIPv4(a)) return { family: 4, addr: a };
   if (net.isIPv6(a)) return { family: 6, addr: a };
   return null;
