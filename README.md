@@ -82,7 +82,8 @@ bun run dev
 │   │   ├── static.ts      # Static file serving + comments
 │   │   ├── dynamic.ts     # Dynamic routes (modules + scripts)
 │   │   ├── titan.ts       # Titan uploads
-│   │   └── admin.ts       # /admin CMS panel
+│   │   ├── admin.ts       # /admin CMS panel
+│   │   └── logs.ts        # /admin/logs (hub, live, history)
 │   ├── runtime/           # Dynamic route resolution + execution
 │   │   ├── routing.ts     # SvelteKit-style route matching
 │   │   └── scripts.ts     # Runs .py/.sh/.bash/.zsh routes
@@ -91,6 +92,8 @@ bun run dev
 │   ├── services/          # Business logic
 │   │   ├── comments.ts    # Comments management
 │   │   ├── auth.ts        # Token/certificate auth, Titan rate limit, audit log
+│   │   ├── admins.ts      # Administrators stored in MongoDB, rejected-fingerprint ring
+│   │   ├── logs.ts        # Log redaction, ring buffer, MongoDB persistence, history queries
 │   │   └── files.ts       # Safe file operations confined to public/
 │   └── utils/             # Pure helpers
 │       ├── charset.ts     # Charset detection
@@ -170,8 +173,11 @@ Current date: {{date}}
 - `ADMIN_CERT_FINGERPRINTS` - Comma-separated SHA-256 fingerprints of client certificates allowed to use `/admin` (the only way in) and Titan (`AB:CD:...` or plain hex)
 - `TITAN_MAX_SIZE` - Maximum Titan upload body in bytes (default: `10485760`, hard cap 512 MiB)
 - `TITAN_TIMEOUT_MS` - Total time allowed to receive a Titan body (default: `120000`; idle limit between chunks is 30 s)
+- `ADMINS_CACHE_TTL_MS` - How long the list of administrators stored in MongoDB is cached (default: `5000`, max `60000`). Adding or removing an admin in this process takes effect at once; other instances see it after this time
+- `LOGS_LIVE_MAX_CLIENTS` - Maximum simultaneous live log viewers (default: `3`, max `10`; additionally 1 per client address)
+- `LOGS_LIVE_MAX_MS` - Maximum duration of a live log stream before it is closed cleanly (default: `600000`, max `3600000`)
 
-`/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set.
+`/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
 
 ### PROXY Protocol Mode
 
@@ -231,14 +237,22 @@ Request: `titan://host/path;mime=TYPE;size=N;token=TOKEN` + CRLF, followed by ex
 Intermediate directories are created. Files are written to a temporary file and renamed, so a failed upload never leaves a partial file.
 It also works with `PROXY=true`.
 
-Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT_FINGERPRINTS`, or `token=` equal to `ADMIN_TOKEN`.
+Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT_FINGERPRINTS` (or stored from `/admin/users`), or `token=` equal to `ADMIN_TOKEN`.
+
+### Titan on the raw view (`/admin/view/<path>`)
+`titan://host/admin/view/<path>` writes `public/<path>`, so a client that edits the raw page over Titan (for example Lagrange) saves the file it is showing. The rules differ from plain Titan:
+- Certificate only. `token=` is ignored (and never rate-limited): without a certificate the answer is `60`, with a certificate that is not an administrator `61`. `/admin` must be enabled (otherwise `50`).
+- Same confinement and limits as plain Titan (`TITAN_MAX_SIZE`, timeouts, concurrency, atomic write, no symlinks, no `+name` route files, no `.styles`/`.matchers`). A missing file is created. The bytes are written verbatim; `mime` is accepted and ignored.
+- Success answers `30 gemini://host/admin/view/<path>`; the audit log records `titan-view-write` with the path.
+- `<path>` may itself start with `admin/` (it is then the file `public/admin/...`).
+- Every other Titan path under `admin` (`/admin`, `/admin/files/...`, any case such as `/ADMIN/...`) answers `50` and writes nothing.
 
 | Status | Meaning |
 |--------|---------|
 | `30 gemini://host/path` | Uploaded; redirect to the resource |
 | `59` | Malformed request, invalid path, size over `TITAN_MAX_SIZE`, body longer/shorter than `size` |
 | `60` / `61` | No credentials / credentials not authorised |
-| `50` | Titan disabled, or path not allowed (`+name` files, `.styles`/`.matchers`, symlinks, directories) |
+| `50` | Titan disabled, or path not allowed (`+name` files, `.styles`/`.matchers`, symlinks, directories, any `/admin/*` path other than `/admin/view/<path>`) |
 | `53` | Domain not allowed |
 | `40` | Storage failure or body timeout |
 | `44` | Too many uploads in progress, or too many failed tokens from your address |
@@ -260,21 +274,39 @@ node scripts/titan-client.ts titan --path /img/logo.png --file ./logo.png --mime
 A client certificate fingerprint: `openssl x509 -in client.crt -noout -fingerprint -sha256`.
 
 ## Admin panel (/admin)
-
 A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and links). The UI follows `LANGUAGE` (Spanish if it starts with `es`, English otherwise).
-
-- Access is by client certificate only: its SHA-256 fingerprint must be in `ADMIN_CERT_FINGERPRINTS`. There is no login, no token prompt, no session and no id in any URL; MongoDB is not involved in authentication. Open `gemini://host/admin`.
-- Without a certificate `/admin` answers `60`; with a certificate that is not listed, `61`. Many clients create a certificate on their own after a `60` and retry, so the second answer you see is `61`, not a prompt. Without valid fingerprints `/admin` is disabled (`50`, "set ADMIN_CERT_FINGERPRINTS"); `ADMIN_TOKEN` alone does not enable it.
-- `ADMIN_TOKEN` applies to Titan only. Titan keeps both methods (token or authorized fingerprint) and the failed-token rate limit (5 wrong tokens in 60 s from one address answer `44`).
+- Access is by client certificate only: its SHA-256 fingerprint must be in `ADMIN_CERT_FINGERPRINTS` or stored as an administrator (see Users). There is no login, no token prompt, no session and no id in any URL. Open `gemini://host/admin`.
+- Without a certificate `/admin` answers `60`; with a certificate that is not an administrator, `61`. Many clients create a certificate on their own after a `60` and retry, so the second answer you see is `61`, not a prompt. Without valid fingerprints in `ADMIN_CERT_FINGERPRINTS` `/admin` is disabled (`50`, "set ADMIN_CERT_FINGERPRINTS"); `ADMIN_TOKEN` alone does not enable it.
+- `ADMIN_TOKEN` applies to plain Titan only. Titan keeps both methods (token or authorized fingerprint) and the failed-token rate limit (5 wrong tokens in 60 s from one address answer `44`).
 - Upgrading from the token-login version: that version stored sessions in the MongoDB collection `admin_sessions`. Nothing uses it any more; remove it with `db.admin_sessions.drop()` if it exists.
 - With `PROXY=true` the certificate still comes from the TLS session terminated by this server, so it works the same (the proxy must pass TCP through untouched).
-- Routes: `files/<dir>` (list), `raw/<path>` (view and edit a file, e.g. `/admin/raw/index.gmi`), `do/<write|append|mkfile|mkdir|mv|rm>/<path>`, `view/<path>` (unprocessed text), `dl/<path>` (download), `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `log` (last 100 write actions), `help` (Titan examples).
+- Routes (two for files, one convention):
+  - `files/<dir>/` lists a directory and shows its metadata (modified, counts, sizes).
+  - `files/<file>` shows a file: size, modified, MIME, a preview (text, up to 64 KiB) and actions (replace, append, rename, delete, view raw, open on the site).
+  - `view/<path>` is the raw file. Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
+  - `/admin/raw/...` and `/admin/dl/...` no longer exist and answer `51 Not Found`.
+  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
-- Layout: every page has a heading, a "signed in" line, breadcrumbs (files/raw pages), grouped sections (files, comments, state, help) and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query). `/admin/raw/` (root) is the entry point for raw editing and lists the site root.
-- View raw: `view/<path>` (linked as "View raw" next to each text file in the listing and in the file page) returns the file as `text/plain` without gemtext interpretation (text files up to 1 MiB; control characters stripped). `raw/<path>` is the editing page (content inside a preformatted block plus actions); `dl/<path>` sends the file with its own MIME type.
+- Layout: every page has a heading, a "signed in" line, breadcrumbs, grouped sections and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query).
+- Lagrange: the raw page (`/admin/view/<path>`) can be edited from Lagrange's own Titan editor; saving sends `titan://host/admin/view/<path>` with your client certificate and replaces the file. Lagrange must be using the certificate of an administrator for that site.
 - `/admin` takes priority over any `public/admin` content.
 
-Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and certificate fingerprints are never logged (the admin log records the path, never the query); uploads are size-limited, time-limited and capped at 4 concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/raw`. Uploads replace the target with a new file (mode 0644); `append` in `/admin` is not locked, so concurrent appends to the same file can lose one. With `PROXY=true` the client address (used for the Titan token rate limit and the per-address cap) comes from the PROXY header, so only expose the port to your trusted proxy.
+### Users (`/admin/users`)
+Administrators besides the ones in `ADMIN_CERT_FINGERPRINTS` live in the MongoDB collection `admins` (`label`, `fingerprint` unique, `createdAt`, `createdBy`; at most 50).
+- Fingerprints from the environment are shown as `root (env)`; they cannot be removed from the panel and are never stored.
+- Add: prompt `<fingerprint> [label]` (colons accepted). Duplicates and invalid fingerprints are refused. Remove: type the label to confirm. You cannot remove the certificate you are using (a root admin can).
+- Stored administrators only work while `ADMIN_CERT_FINGERPRINTS` has at least one valid fingerprint, so the system can never end up with zero administrators.
+- All administrators are equal; there are no roles.
+- Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 8 hex characters only, with an "approve" link that asks for `<8 hex> <label>`. Approval is never automatic. Caveat: anyone can make a certificate appear in that list, so approve only after checking the 8-character prefix with the owner by another channel.
+- The list is cached for `ADMINS_CACHE_TTL_MS`. If MongoDB fails or times out (1.5 s), stored administrators are rejected (`61`) until it recovers; `ADMIN_CERT_FINGERPRINTS` administrators keep working. Adding or removing administrators answers `40` while MongoDB is down.
+
+### Logs (`/admin/logs/`)
+- `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator (checked every 30 s). Stop it by closing the connection or cancelling in your client.
+- `history/<all|warn|error>/<page>`: 50 lines per page, newest first, up to page 200, with previous/next links. A text filter (case-insensitive substring, up to 64 characters) is passed as the query, or use `find`.
+- Storage: stdout is unchanged. Entries also go to an in-memory ring (2000 lines) and, when MongoDB is connected, to the collection `logs` in batches every 2 s (queue capped at 1000, oldest dropped) with a TTL index of 7 days. Without MongoDB, history comes from the ring only.
+- Every line is sanitized once when it is ingested: ANSI escapes and control characters become spaces, lines are cut at 500 characters, and `titan://` URLs, query strings, `token=` values, the `ADMIN_TOKEN` value and anything that looks like a certificate fingerprint (64 hex, colon-separated, or any run of 32+ hex digits) are replaced by `[redacted]`. Requests to `/admin/logs` are logged at debug level so viewing logs does not feed the logs.
+
+Security notes: all paths are confined to `public/` (traversal, symlinks, `+name` route files and `.styles`/`.matchers` modules are refused); secrets are compared in constant time; tokens and certificate fingerprints are never logged (the admin log records the path, never the query; the full fingerprint is shown only to administrators on the Users page); uploads are size-limited, time-limited and capped at 4 concurrent (2 per client address). Control characters are stripped from file content shown in `/admin/files` and `/admin/view`. Uploads replace the target with a new file (mode 0644); `append` in `/admin` is not locked, so concurrent appends to the same file can lose one. With `PROXY=true` the client address (used for the Titan token rate limit and the per-address caps) comes from the PROXY header, so only expose the port to your trusted proxy.
 
 ## Local demo with podman
 

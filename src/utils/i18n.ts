@@ -173,6 +173,10 @@ const DICT: Record<string, [string, string]> = {
   help_cli: ['Con el cliente incluido (token en la variable TITAN_TOKEN):', 'With the bundled client (token in the TITAN_TOKEN variable):'],
   help_cert: ['Con certificado de cliente autorizado:', 'With an authorized client certificate:'],
   help_raw: ['Sin cliente (token en la URL; se verá en el historial del shell):', 'Without a client (token in the URL; it will show in shell history):'],
+  help_view: [
+    'Editar la vista cruda: titan://{0}/admin/view/ruta/archivo.gmi guarda public/ruta/archivo.gmi. Solo con certificado de administrador (el token no sirve aquí). Lagrange lo usa en su editor Titan de la página cruda.',
+    'Editing the raw view: titan://{0}/admin/view/path/file.gmi writes public/path/file.gmi. Administrator certificate only (the token is not accepted here). Lagrange uses it in its Titan editor on the raw page.',
+  ],
   help_auth: [
     'ADMIN_TOKEN solo sirve para Titan; /admin exige un certificado de cliente cuya huella esté en ADMIN_CERT_FINGERPRINTS.',
     'ADMIN_TOKEN applies to Titan only; /admin requires a client certificate whose fingerprint is in ADMIN_CERT_FINGERPRINTS.',
