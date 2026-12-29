@@ -1,5 +1,14 @@
 import net from 'node:net';
 import { PROXY_V2_SIGNATURE } from '../constants.ts';
+import {
+  PP2_SUBTYPE_SSL_CIPHER,
+  PP2_SUBTYPE_SSL_CN,
+  PP2_SUBTYPE_SSL_VERSION,
+  PP2_TYPE_AUTHORITY,
+  PP2_TYPE_CUSTOM_CERT_FINGERPRINT,
+  PP2_TYPE_SSL,
+  type ProxyField,
+} from '../config/proxy-fields.ts';
 import type { ProxyInfo } from '../types.ts';
 
 /**
@@ -121,24 +130,105 @@ const ipBytes = (addr: string, family: 4 | 6): Buffer => {
   groups.forEach((g, i) => out.writeUInt16BE(parseInt(g, 16), i * 2));
   return out;
 };
-/** Builds a PROXY protocol v2 header (a LOCAL header when an address is not an IP). */
-export function buildProxyV2Header(h: ProxyHeaderAddresses): Buffer {
+export interface ProxyTlv {
+  type: number;
+  value: Buffer;
+}
+
+const encodeTlv = (t: ProxyTlv): Buffer => {
+  const out = Buffer.alloc(3 + t.value.length);
+  out[0] = t.type;
+  out.writeUInt16BE(t.value.length, 1);
+  t.value.copy(out, 3);
+  return out;
+};
+
+/** Builds a PROXY protocol v2 header (a LOCAL header when an address is not an IP), with optional TLVs. */
+export function buildProxyV2Header(h: ProxyHeaderAddresses, tlvs: ProxyTlv[] = []): Buffer {
+  const extra = Buffer.concat(tlvs.map(encodeTlv));
   const ends = resolveEnds(h);
   if (!ends) {
     const local = Buffer.alloc(16);
     PROXY_V2_SIGNATURE.copy(local, 0);
     local[12] = 0x20; // version 2, LOCAL
-    return local;
+    local.writeUInt16BE(extra.length, 14);
+    return Buffer.concat([local, extra]);
   }
   const addrLen = ends.family === 4 ? 4 : 16;
   const header = Buffer.alloc(16 + addrLen * 2 + 4);
   PROXY_V2_SIGNATURE.copy(header, 0);
   header[12] = 0x21; // version 2, PROXY
   header[13] = ends.family === 4 ? 0x11 : 0x21; // TCP over IPv4 / IPv6
-  header.writeUInt16BE(addrLen * 2 + 4, 14);
+  header.writeUInt16BE(addrLen * 2 + 4 + extra.length, 14);
   ipBytes(ends.src, ends.family).copy(header, 16);
   ipBytes(ends.dst, ends.family).copy(header, 16 + addrLen);
   header.writeUInt16BE(port16(h.srcPort), 16 + addrLen * 2);
   header.writeUInt16BE(port16(h.dstPort), 18 + addrLen * 2);
-  return header;
+  return Buffer.concat([header, extra]);
+}
+
+export interface UpstreamProxyContext {
+  clientIp: string;
+  clientPort: number;
+  dst: string;
+  dstPort: number;
+  sni?: string;
+  tlsVersion?: string;
+  tlsCipher?: string;
+  certCn?: string;
+  /** Uppercase hex SHA-256 of the client certificate, without colons. */
+  certFingerprint?: string;
+}
+
+/** UTF-8 bytes of `value`, cut to 255 bytes without splitting a character. */
+const tlvText = (value: string): Buffer => {
+  const b = Buffer.from(value, 'utf8');
+  if (b.length <= 255) return b;
+  let end = 255;
+  while (end > 0 && (b[end] & 0xc0) === 0x80) end--;
+  return b.subarray(0, end);
+};
+
+/**
+ * Builds the PROXY header sent to a proxy route's upstream, carrying only the selected fields.
+ * Unselected address = unspecified address of the destination's family, unselected port = 0.
+ * TLVs (v2 only) are in canonical order (0x02, 0x20, 0xE0) and omitted when the value is unknown.
+ */
+export function buildUpstreamProxyHeader(
+  version: 'v1' | 'v2',
+  fields: readonly ProxyField[],
+  ctx: UpstreamProxyContext
+): Buffer {
+  const has = (f: ProxyField) => fields.includes(f);
+  let src = ctx.clientIp;
+  if (!has('client_ip')) {
+    const d = normalizeIp(ctx.dst);
+    src = d ? (d.family === 4 ? '0.0.0.0' : '::') : ctx.clientIp;
+  }
+  const addresses: ProxyHeaderAddresses = {
+    src,
+    dst: ctx.dst,
+    srcPort: has('client_port') ? ctx.clientPort : 0,
+    dstPort: ctx.dstPort,
+  };
+  if (version === 'v1') return buildProxyV1Header(addresses);
+
+  const tlvs: ProxyTlv[] = [];
+  if (has('sni') && ctx.sni) tlvs.push({ type: PP2_TYPE_AUTHORITY, value: tlvText(ctx.sni.toLowerCase()) });
+  if (has('tls_version') || has('tls_cipher') || has('client_cert_cn') || has('client_cert_fingerprint')) {
+    const sub: ProxyTlv[] = [];
+    if (has('tls_version') && ctx.tlsVersion) sub.push({ type: PP2_SUBTYPE_SSL_VERSION, value: tlvText(ctx.tlsVersion) });
+    if (has('client_cert_cn') && ctx.certCn) sub.push({ type: PP2_SUBTYPE_SSL_CN, value: tlvText(ctx.certCn) });
+    if (has('tls_cipher') && ctx.tlsCipher) sub.push({ type: PP2_SUBTYPE_SSL_CIPHER, value: tlvText(ctx.tlsCipher) });
+    const fixed = Buffer.alloc(5);
+    // client: SSL (0x01) plus "client presented a certificate" (0x02). verify = 1: certificates are
+    // not validated against a CA, so 0 ("verified") would be a false claim.
+    fixed[0] = ctx.certFingerprint || ctx.certCn ? 0x03 : 0x01;
+    fixed.writeUInt32BE(1, 1);
+    tlvs.push({ type: PP2_TYPE_SSL, value: Buffer.concat([fixed, ...sub.map(encodeTlv)]) });
+  }
+  if (has('client_cert_fingerprint') && ctx.certFingerprint) {
+    tlvs.push({ type: PP2_TYPE_CUSTOM_CERT_FINGERPRINT, value: tlvText(ctx.certFingerprint) });
+  }
+  return buildProxyV2Header(addresses, tlvs);
 }

@@ -5,6 +5,7 @@ import { config, ConfigError } from './config/server.ts';
 import { database } from './config/database.ts';
 import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
 import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
+import { setConnInfo } from './protocol/conn-info.ts';
 import { registerUserHelpers } from './templates/handlebars.ts';
 import { sweepTempFiles } from './services/files.ts';
 import { recover, startSweeper } from './services/import.ts';
@@ -43,9 +44,10 @@ if (config.proxyEnabled && typeof Bun !== 'undefined') {
 // otherwise we terminate TLS directly.
 const server = config.proxyEnabled
   ? net.createServer(handleConnectionWithProxy)
-  : tls.createServer(getTlsOptions(), (socket) =>
-      handleTLSSocket(socket, socket.remoteAddress || 'unknown')
-    );
+  : tls.createServer(getTlsOptions(), (socket) => {
+      setConnInfo(socket, { address: socket.remoteAddress || 'unknown', port: socket.remotePort ?? 0 });
+      handleTLSSocket(socket, socket.remoteAddress || 'unknown');
+    });
 
 server.listen(config.port);
 // Reload the certificate when the files change. Normal mode swaps the server's secure context (new

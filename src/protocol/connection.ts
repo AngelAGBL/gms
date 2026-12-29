@@ -4,6 +4,7 @@ import logger from '../config/logger.ts';
 import { handleRequest } from '../handlers/request.ts';
 import { handleTitan } from '../handlers/titan.ts';
 import { validateRequestBuffer } from '../utils/validation.ts';
+import { setConnInfo } from './conn-info.ts';
 import { parseProxyV1Header, parseProxyV2Header } from './proxy.ts';
 import { getTlsOptions } from './tls.ts';
 import { config, isTrustedSource } from '../config/server.ts';
@@ -155,6 +156,7 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
   let proxyBuffer = Buffer.alloc(0);
   let proxyParsed = false;
   let realClientAddress = rawSocket.remoteAddress || 'unknown';
+  let realClientPort = rawSocket.remotePort ?? 0;
   let connectionClosed = false;
   let proxyHeaderLength = 0;
 
@@ -222,6 +224,7 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
 
     if (proxyInfo) {
       realClientAddress = proxyInfo.srcAddress;
+      realClientPort = proxyInfo.srcPort;
       // The real client is surfaced in the per-request log; keep this at debug.
       logger.debug(`PROXY: Real client ${realClientAddress}:${proxyInfo.srcPort}`);
     }
@@ -253,6 +256,7 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
       setImmediate(() => rawSocket.emit('readable'));
     }
 
+    setConnInfo(tlsSocket, { address: realClientAddress, port: realClientPort });
     handleTLSSocket(tlsSocket, realClientAddress);
   };
 
