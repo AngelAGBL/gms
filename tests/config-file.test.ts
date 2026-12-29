@@ -165,3 +165,10 @@ test('loadConfigFile: missing, directory, oversize, unreadable content', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test('config/config.example.yml stays valid', () => {
+  const text = fs.readFileSync(path.join(import.meta.dirname, '..', 'config', 'config.example.yml'), 'utf-8');
+  const fc = parseConfigFile(text, 'config.example.yml');
+  const routes = validateRoutes(fc.routes, { domains: ['example.org'], adminPath: 'admin', port: 1965 });
+  assert.equal(routes.length, 5);
+  assert.deepEqual(routes.map((r) => r.type), ['files', 'static', 'dynamic', 'proxy', 'proxy']);
+});
