@@ -1,9 +1,13 @@
 # gms server configuration. Mount it at /etc/gms/config.yml (or point CONFIG_FILE at it).
 # Every key is optional. For the `server` keys an environment variable wins over this file.
 # ADMIN_TOKEN, ADMIN_CERT_FINGERPRINTS, MongoDB and TLS settings are env-only.
+# TLS: the server key and certificate are read from /etc/gms/certs/server.key and server.crt (TLS_KEY / TLS_CERT
+# override). If neither file exists a self-signed pair is generated there at startup (logged as a warning), so a
+# pass-through/proxy-only server needs no certificate; mount that directory as a writable volume to keep it.
 # The `admin` keys follow the same rule: ADMIN_PATH / ADMIN_ENABLED win over this file.
 server:
-  domains: [example.org]            # same as DOMAINS
+  domains: [example.org]            # same as DOMAINS; add `_` (like nginx server_name _) to serve every
+                                    # other host from public/. Anything in public/ is then public for any Host header.
   port: 1965                        # same as PORT
   language: en                      # same as LANGUAGE
   public_dir: public                # same as PUBLIC_DIR

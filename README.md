@@ -53,13 +53,13 @@ semver tags for `v*` releases.
 For development with PROXY support (Node.js):
 ```bash
 npm install
-npm run dev
+TLS_KEY=./certs/server.key TLS_CERT=./certs/server.crt npm run dev   # generated on first start, reused after
 ```
 
 For development without PROXY (Bun - faster):
 ```bash
 bun install
-bun run dev
+TLS_KEY=./certs/server.key TLS_CERT=./certs/server.crt bun run dev
 ```
 
 ## Project Structure
@@ -244,7 +244,7 @@ Current date: {{date}}
 ## Configuration
 
 ### Environment Variables
-- `DOMAINS` - Comma-separated host names this server answers for (default: `localhost`; other hosts get `53`)
+- `DOMAINS` - Comma-separated host names this server answers for (default: `localhost`; other hosts get `53`). Add `_` (like nginx `server_name _`) to serve every other host from `public/`, see [Default host](#default-host-_)
 - `PORT` - Listening port (default: `1965`)
 - `PUBLIC_DIR` - Directory with the site (default: `public`)
 - `CONFIG_FILE` - Path of the YAML configuration file (default: `/etc/gms/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
@@ -274,7 +274,7 @@ Both settings can also be set in the `admin:` section of the config file (`admin
 - `LOGS_LIVE_MAX_CLIENTS` - Maximum simultaneous live log viewers (default: `3`, max `10`; additionally 1 per client address)
 - `LOGS_LIVE_MAX_MS` - Maximum duration of a live log stream before it is closed cleanly (default: `600000`, max `3600000`)
 
-- `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `server.key` / `server.crt`)
+- `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `/etc/gms/certs/server.key` / `/etc/gms/certs/server.crt`, one directory). If neither file exists at startup, a self-signed pair is generated there and a warning is logged; see [TLS certificate reload](#tls-certificate-reload). An old `server.key` / `server.crt` pair in the working directory is still used when no variable is set and the new default files do not exist (a warning asks you to move it)
 - `STATS_RETENTION_DAYS` - Days of hourly and daily statistics kept, in memory and in MongoDB (default: `30`, max `90`)
 - `BACKUP_MAX_BYTES` - Largest site (uncompressed) and largest archive the backup will handle (default: `1073741824`, max 16 GiB)
 - `BACKUP_TIMEOUT_MS` - Time cap of one backup (default: `600000`, max `3600000`)
@@ -301,7 +301,7 @@ The server reads an optional YAML file from `/etc/gms/config.yml` (override with
 
 ```yaml
 server:                       # every key optional
-  domains: [example.org]      # = DOMAINS
+  domains: [example.org]      # = DOMAINS; `_` = default host (see below)
   port: 1965                  # = PORT
   language: en                # = LANGUAGE
   public_dir: public          # = PUBLIC_DIR
@@ -328,6 +328,13 @@ routes:                       # at most 64, first match wins, in file order
 | `*` | any host | hosts not in `DOMAINS` |
 Wildcard and catch-all routes only apply to hosts that are not in `DOMAINS`; listed domains behave exactly as before. A request for an unlisted host is answered by the first matching `*.x` route, otherwise by the first matching `*` route (file order inside each group; the `path` prefix must match too). If no route claims it, the answer is still `53 Proxy request refused`. `*` must be the whole leftmost label; `**`, `a.*`, `*.*.x`, `*x.y`, IP addresses and ports after `*.` are rejected at startup. `DOMAINS` itself stays exact names, and Titan uploads only work on listed domains.
 **Security:** a catch-all makes the server answer for any `Host` header, so do not put anything private in `public/` when you use one without a `path`, and prefer scoping it (`path: /public`). The admin panel only answers on listed domains: on an unlisted host a request under the admin prefix gets `53`, never the panel.
+#### Default host (`_`)
+`domains: [_]` (or `DOMAINS=_`) works like nginx `server_name _`: a request whose host is not a served domain and that no wildcard route claims is answered from `public/` (static files and dynamic routes) instead of `53`. It can be combined with names (`domains: [example.org, _]`, listed names behave as before) and may appear once. `_` is not a host name: it cannot be used as a route `host`.
+- **Precedence for an unlisted host:** exact pass-through routes by SNI first, then `*.x` routes, then `*` routes, then the default host, otherwise `53`. Routes keep priority over the default host.
+- **Limits:** the admin panel and Titan stay limited to the listed domains. On the default host a request under the admin prefix gets `51`, never the panel. Routes without `host` apply to listed domains only.
+- **Security:** with `_` any `Host` header (and any IP address in the URL) is served from `public/`, so keep nothing private there.
+- A server that only pass-through proxies needs no `_`: SNI-matched hosts are relayed before anything else.
+
 **Reverse proxy (`type: proxy`).** The server forwards the request to a Gemini server (`gemini://`) that you list in the file and relays the answer. The upstream is the only server reachable, whatever the client sends.
 
 ```yaml
@@ -376,25 +383,24 @@ routes:
     max_response_bytes: 10485760        # upstream -> client
 ```
 - **When to use it:** when another Gemini server must keep its own certificate and see the client certificate, for example capsules for other domains behind one port. Routing is only by host (SNI): there are no path rules, `path`, `root`, `tls_fingerprint` and `tls_insecure` are rejected for a pass-through route, and so are the `proxy_fields` that need a terminated session (`tls_version`, `tls_cipher`, `client_cert_cn`, `client_cert_fingerprint`). `sni`, `client_ip` and `client_port` work.
-- **Which connections are relayed:** a host that is in `DOMAINS` always terminates here. Otherwise the best matching host pattern decides: exact name, then `*.x` (exactly one label), then `*`, first in file order inside each group. If that route is pass-through the connection is relayed; if it is a normal route, or nothing matches, TLS is terminated here as usual (unlisted hosts still get `53` unless a wildcard route serves them). A pass-through host cannot be a served domain and cannot be used by another route.
+- **Which connections are relayed:** a host that is in `DOMAINS` always terminates here. Otherwise the best matching host pattern decides: exact name, then `*.x` (exactly one label), then `*`, first in file order inside each group. If that route is pass-through the connection is relayed; if it is a normal route, or nothing matches, TLS is terminated here as usual (unlisted hosts still get `53` unless a wildcard route serves them). A pass-through host cannot be a served domain and cannot be used by another route. No operator certificate is required for a proxy-only server: the server generates a self-signed one at startup for the connections it terminates itself (a non-matching SNI, answered `53` or by the default host). It is never shown for pass-through hosts, which keep the upstream certificate.
 - **No or invalid SNI:** a client without SNI (or with an IP address as server name) can only match a `*` route. Without one it is terminated here as before.
 - **Incoming PROXY:** with `server.proxy_protocol` the incoming PROXY header is read first (same trust rules), then the ClientHello. The upstream header carries the real client address and port from the incoming header.
 - **Errors:** TLS has not started, so there is no Gemini status. An unreachable upstream, a timeout, a cap or an invalid ClientHello just closes the connection. The ClientHello must arrive within 10 s and fit in 20 KiB over at most 8 TLS records, otherwise the connection is closed. Idle connections are cut after 30 s, a whole connection after 120 s, and at most 256 connections peek or relay at once. While any pass-through route exists, every new connection (including ones for terminated hosts) holds one of those 256 slots until its ClientHello is read (up to 10 s), so 256 slow connections can make the server refuse others for that time. When no pass-through route exists the server runs exactly as before.
 - **Security:** the upstream is always the one in the file (the client never chooses it) and the proxy-loop check applies. This server cannot inspect or log the relayed traffic; logs have the SNI, upstream and reason, never payload, certificates or fingerprints. The upstream sees the client certificate but this server does not validate it, as everywhere else.
 ### TLS certificate reload
+The server key and certificate live in `/etc/gms/certs` by default (`TLS_KEY` / `TLS_CERT` override each path). When neither file exists at startup the server generates a self-signed ECDSA P-256 certificate (valid 10 years, subject and SAN from `DOMAINS` plus `localhost`, `127.0.0.1`, `::1`), writes the key with mode `0600` and the certificate with `0644`, and logs `No TLS certificate found: generated a self-signed one (key: ..., cert: ..., SHA-256 ..., expires ...)`. Gemini clients trust it on first use only. Keep the directory on a persistent volume so the same pair (and fingerprint) is reused on every start; delete both files to regenerate. If only one of the two files exists the server refuses to start rather than overwrite it. A missing pair is generated only at startup, never during reload.
+
 When the files named by `TLS_KEY` / `TLS_CERT` change, the server loads the new pair without a restart. Connections already open keep working with the certificate they negotiated; new connections get the new one. It works in normal mode (the server's secure context is replaced) and with `PROXY=true` (each connection is built from the current options). An expired or not-yet-valid certificate is still applied (Gemini clients trust on first use) but logs a warning at startup and on reload. Look for `TLS certificate reloaded (expires ..., SHA-256 ...)` in the log; only the public certificate's expiry date and fingerprint are logged, never the key.
 
 - **Detection**: every `TLS_RELOAD_INTERVAL_MS` the server reads both files and compares a SHA-256 digest of their contents. `fs.watch` was not used: it fails on single-file bind mounts and after atomic replacement by `rename` (which is how most tools and `certbot`-style hooks replace files). Reading the paths each time handles in-place edits, rename replacement and symlink swaps. `TLS_RELOAD_INTERVAL_MS=0` turns it off.
 - **Validation**: before use, the certificate must parse as X.509, the key must parse (unencrypted) and match the certificate, and Node must accept the pair. Otherwise the previous certificate stays in use and one warning (`TLS certificate change ignored, keeping the previous one: <reason>`) is logged per distinct bad state. The reason never includes key contents.
 - **Key and certificate updated at different times**: a changed pair that does not validate is retried 3 times, 1 s apart, without warning, and only then reported. Fixing the second file later is detected as a new change and applied.
-- **Startup**: the first load behaves as before: if the files are missing or invalid the server does not start. File permissions are never modified; keep `server.key` readable only by the server user.
+- **Startup**: missing files no longer stop the server (a pair is generated, see above); existing but invalid files, an unwritable certificate directory or only one of the two files still do (`TLS error: ...`). File permissions are never modified; keep `server.key` readable only by the server user.
 - **Containers**: a bind mount of a single file (`./server.crt:/app/server.crt`) pins the inode seen in the container. Editing the file in place is seen, but replacing it by rename on the host (new inode) is not. Mount the directory that holds the files instead and point `TLS_KEY` / `TLS_CERT` into it:
   ```yaml
-  environment:
-    TLS_KEY: /app/certs/server.key
-    TLS_CERT: /app/certs/server.crt
   volumes:
-    - ./certs:/app/certs:ro,z
+    - ./certs:/etc/gms/certs:z
   ```
   When using podman/docker, replace the files in the host directory (for example `mv new.crt certs/server.crt`).
 
@@ -442,7 +448,7 @@ docker compose up -d
 
 ### Docker Compose
 
-Put `server.key` and `server.crt` in `./certs/` (for a test certificate: `mkdir certs && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -keyout certs/server.key -out certs/server.crt`). To enable MongoDB authentication, set `MONGO_USER` and `MONGO_PASS` in an uncommitted `.env` file next to `compose.yml`.
+The compose file mounts `./config/certs` at `/etc/gms/certs`, writable. Create it with `mkdir -p config/certs` and make it writable by uid 1000 (see [Rootless container](#rootless-container)). On first start the server generates a self-signed pair there and reuses it afterwards; to use your own, put `server.key` and `server.crt` in that directory. The directory is inside `./config` because the container runtime cannot create a mount point below the read-only `./config:/etc/gms:ro` mount (`mkdir /etc/gms/certs: Read-only file system`); if you do not mount `./config`, you can mount `./certs:/etc/gms/certs:z` instead. To enable MongoDB authentication, set `MONGO_USER` and `MONGO_PASS` in an uncommitted `.env` file next to `compose.yml`.
 
 The `compose.yml` file defines:
 
@@ -453,12 +459,12 @@ The `compose.yml` file defines:
 The `gemini` service is hardened: it runs as a non-root user, with `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]` and `no-new-privileges`. `./config` is mounted at `/etc/gms` read-only for the [configuration file](#configuration-file); put your `config.yml` there (the repository's `config/` folder holds `config.example.yml`; copy it to `config/config.yml`).
 
 ### Rootless container
-The image never runs as root. `Containerfile` creates `/app/public`, `/app/certs` and `/etc/gms` owned by the base image's `node` user (uid/gid `1000`) and ends with `USER node`. The server listens on port 1965 (not privileged), so no capability is needed (`cap_drop: [ALL]`).
-- **Writes:** the server writes only to `public/` (uploads, edits, the import work folder `public/.tmp-titan-import`) and, for dynamic scripts, to `/tmp`. Backup and import stream through pipes and use nothing else. That is why the root file system can be read-only (`read_only: true`) with a `tmpfs` on `/tmp`. Keep `./public` writable.
+The image never runs as root. `Containerfile` creates `/app/public`, `/etc/gms` and `/etc/gms/certs` (declared as a `VOLUME`, so it is writable even with `read_only: true`, but an anonymous volume is lost with the container: mount a directory or named volume to keep the certificate) owned by the base image's `node` user (uid/gid `1000`) and ends with `USER node`. The server listens on port 1965 (not privileged), so no capability is needed (`cap_drop: [ALL]`).
+- **Writes:** the server writes only to `public/` (uploads, edits, the import work folder `public/.tmp-titan-import`) and, for dynamic scripts, to `/tmp`. Backup and import stream through pipes and use nothing else. That is why the root file system can be read-only (`read_only: true`) with a `tmpfs` on `/tmp`. Keep `./public` writable. The only other write is the generated certificate pair, once, in `/etc/gms/certs` on the first start.
 - **Bind-mount ownership** is up to you, because the container user is uid 1000:
-  - Docker: `chown -R 1000:1000 public` and make the key readable by uid 1000 (`chown 1000:1000 certs/server.key` or `chmod 644`).
-  - Rootless podman: your host user is root inside the user namespace, so uid 1000 is a sub-uid. Either `podman unshare chown -R 1000:1000 public`, or run with `--userns=keep-id:uid=1000,gid=1000` so your own uid maps to 1000 and no chown is needed.
-  - Keep `:z` (SELinux relabel) on every bind mount, as in `compose.yml`. Certificates and the config directory are mounted read-only (`:ro,z`).
+  - Docker: `chown -R 1000:1000 public config/certs`. A key you provide must be readable by uid 1000 (`chown 1000:1000 config/certs/server.key` or `chmod 644`).
+  - Rootless podman: your host user is root inside the user namespace, so uid 1000 is a sub-uid. Either `podman unshare chown -R 1000:1000 public config/certs`, or run with `--userns=keep-id:uid=1000,gid=1000` so your own uid maps to 1000 and no chown is needed.
+  - Keep `:z` (SELinux relabel) on every bind mount, as in `compose.yml`. The config directory is mounted read-only (`:ro,z`); the certificate directory must stay writable for the generated pair.
 - **Named volumes** inherit the ownership of the image folders, so they work without any chown.
 - If you change the user (`user:` in compose), keep `/app/public` writable by it.
 - `python3`, `bash`, `zsh`, `tar` and `xz` stay installed for dynamic scripts and backup.
@@ -580,18 +586,19 @@ The demo token is generated on your machine and passed only through the environm
 export ADMIN_TOKEN=$(openssl rand -hex 24)   # Titan token; keep it out of git
 export ADMIN_CERT_FINGERPRINTS=$(openssl x509 -in client.crt -noout -fingerprint -sha256 | cut -d= -f2)  # /admin access
 cp -r public /tmp/gms-public               # the demo writes here, so use a copy
+mkdir -p certs && podman unshare chown 1000:1000 certs   # generated certificate is stored here
 podman unshare chown -R 1000:1000 /tmp/gms-public   # the image runs as uid 1000 (see Rootless container)
 podman build -t gms .
 podman network create gms-demo
 podman run -d --name gms-demo-mongo --network gms-demo --network-alias mongo -v gms-demo-mongo:/data/db docker.io/library/mongo
 podman run -d --name gms-demo --network gms-demo -p 1965:1965 -e DOMAINS=localhost \
-  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -e TLS_KEY=/app/certs/server.key -e TLS_CERT=/app/certs/server.crt -v ./certs:/app/certs:ro,z gms
+  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -v ./certs:/etc/gms/certs:z gms
 echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin needs --cert client.crt --key client.key
 # Stop and clean up
 podman rm -f gms-demo gms-demo-mongo && podman network rm gms-demo && podman volume rm gms-demo-mongo
 ```
 
-Rootless podman: the key in `./certs` must be readable by uid 1000 (`chmod 644 certs/server.key`, or add `--userns=keep-id:uid=1000,gid=1000` to `podman run`). The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
+Rootless podman: `./certs` must be writable by uid 1000 (`podman unshare chown 1000:1000 certs` as above, or add `--userns=keep-id:uid=1000,gid=1000` to `podman run`). The server generates the certificate on first start and reuses it afterwards; a key you provide must be readable by uid 1000. The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
 
 Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in `scripts/titan-client.ts`.
 
@@ -604,6 +611,7 @@ podman run -d --rm --name gms-test-mongo -p 27018:27017 docker.io/library/mongo
 TEST_MONGO_URL=mongodb://127.0.0.1:27018 npm test   # also runs the server in normal and PROXY modes (needs openssl)
 podman stop gms-test-mongo
 ```
+The tests pass explicit `TLS_KEY` / `TLS_CERT` (generated with `openssl`), so they never touch `/etc/gms/certs`.
 
 ## Static File Serving
 
