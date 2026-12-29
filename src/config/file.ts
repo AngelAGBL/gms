@@ -22,6 +22,11 @@ export interface FileServer {
   proxy_protocol?: boolean;
   proxy_trusted_sources?: string[];
 }
+/** The `admin:` section: panel path and on/off switch; env ADMIN_PATH / ADMIN_ENABLED take precedence. */
+export interface FileAdmin {
+  path?: string;
+  enabled?: boolean;
+}
 /** One entry of `routes:` after structural validation (defaults applied). */
 export interface FileRoute {
   /** Lowercase host, or undefined for every served domain. */
@@ -42,11 +47,13 @@ export interface FileRoute {
 }
 export interface FileConfig {
   server: FileServer;
+  admin: FileAdmin;
   routes: FileRoute[];
 }
 type Obj = Record<string, unknown>;
 const HOST_RE = /^[A-Za-z0-9._:[\]-]{1,255}$/;
 const SEGMENT_RE = /^[A-Za-z0-9._~-]{1,255}$/;
+const ADMIN_PATH_FILE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const LANG_RE = /^[A-Za-z0-9_-]{1,35}$/;
 const MAX_SEGMENTS = 8;
 /** Name for messages: the file name only, never the content. */
@@ -84,6 +91,23 @@ function isValidSource(entry: string): boolean {
   const family = net.isIPv4(addr) ? 32 : net.isIPv6(addr) ? 128 : 0;
   if (!family || extra !== undefined) return false;
   return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= family);
+}
+function parseAdmin(v: unknown, src: string): FileAdmin {
+  const o = asObject(v, src, 'admin');
+  checkKeys(o, ['path', 'enabled'], src, 'admin');
+  const out: FileAdmin = {};
+  if (o.path !== undefined) {
+    const p = typeof o.path === 'string' ? o.path.trim() : '';
+    if (!ADMIN_PATH_FILE_RE.test(p)) {
+      throw fail(src, 'admin.path', 'must be a single path segment of 1-64 characters from A-Z a-z 0-9 _ - (no slashes, dots or spaces)');
+    }
+    out.path = p;
+  }
+  if (o.enabled !== undefined) {
+    if (typeof o.enabled !== 'boolean') throw fail(src, 'admin.enabled', 'must be true or false');
+    out.enabled = o.enabled;
+  }
+  return out;
 }
 function parseServer(v: unknown, src: string): FileServer {
   const o = asObject(v, src, 'server');
@@ -218,17 +242,18 @@ export function parseConfigFile(text: string, source = 'config.yml'): FileConfig
     const msg = error instanceof Error ? error.message.split('\n')[0] : 'parse error';
     throw new ConfigError(`${source}: invalid YAML: ${msg}`);
   }
-  if (doc === null || doc === undefined) return { server: {}, routes: [] };
+  if (doc === null || doc === undefined) return { server: {}, admin: {}, routes: [] };
   const root = asObject(doc, source, '');
-  checkKeys(root, ['server', 'routes'], source, '');
+  checkKeys(root, ['server', 'admin', 'routes'], source, '');
   const server = root.server === undefined ? {} : parseServer(root.server, source);
+  const admin = root.admin === undefined ? {} : parseAdmin(root.admin, source);
   let routes: FileRoute[] = [];
   if (root.routes !== undefined) {
     if (!Array.isArray(root.routes)) throw fail(source, 'routes', 'must be a list');
     if (root.routes.length > MAX_ROUTES) throw fail(source, 'routes', `at most ${MAX_ROUTES} routes`);
     routes = root.routes.map((r, i) => parseRoute(r, source, `routes[${i}]`));
   }
-  return { server, routes };
+  return { server, admin, routes };
 }
 export interface LoadedConfigFile {
   config: FileConfig;

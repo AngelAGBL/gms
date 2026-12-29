@@ -95,6 +95,23 @@ export function parseAdminPath(raw: string | undefined): string {
   }
   return value;
 }
+export interface AdminSettings {
+  path: string;
+  enabled: boolean;
+}
+/**
+ * Admin panel settings. ADMIN_PATH / ADMIN_ENABLED (when defined) beat the `admin:` file section,
+ * which beats the defaults (`admin`, enabled). ADMIN_ENABLED accepts only `true` or `false`.
+ */
+export function mergeAdminSettings(env: Record<string, string | undefined>, file: FileConfig['admin'] = {}): AdminSettings {
+  let enabled = file.enabled ?? true;
+  if (env.ADMIN_ENABLED !== undefined) {
+    const v = env.ADMIN_ENABLED.trim();
+    if (v !== 'true' && v !== 'false') throw new ConfigError('ADMIN_ENABLED must be true or false');
+    enabled = v === 'true';
+  }
+  return { path: env.ADMIN_PATH !== undefined ? parseAdminPath(env.ADMIN_PATH) : (file.path ?? 'admin'), enabled };
+}
 export interface ServerSettings {
   allowedDomains: string[];
   publicDir: string;
@@ -130,10 +147,13 @@ const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
 const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
 
-const adminPath = failOnConfigError(() => parseAdminPath(process.env.ADMIN_PATH));
+const adminSettings = failOnConfigError(() => mergeAdminSettings(process.env, loadedFile?.config.admin));
+const adminPath = adminSettings.path;
 export const config = {
   /** URL segment of the admin panel (ADMIN_PATH, default `admin`). */
   adminPath,
+  /** ADMIN_ENABLED=false / `admin.enabled: false`: the admin prefix does not exist at all. */
+  adminPanelDisabled: !adminSettings.enabled,
   allowedDomains: settings.allowedDomains,
   publicDir: settings.publicDir,
   port: settings.port,
@@ -154,7 +174,7 @@ export const config = {
   /** Titan is enabled only when some credential (token or fingerprint) is configured. */
   adminEnabled: adminToken !== '' || fingerprints.valid.length > 0,
   /** The admin panel needs at least one authorized certificate fingerprint (the token never opens it). */
-  adminPanelEnabled: fingerprints.valid.length > 0,
+  adminPanelEnabled: fingerprints.valid.length > 0 && adminSettings.enabled,
   /** Startup diagnostics about ignored credentials (no secret values). */
   adminWarnings: {
     tokenTooShort: rawAdminToken !== '' && adminToken === '',

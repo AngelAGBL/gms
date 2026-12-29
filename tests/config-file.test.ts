@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 const { parseConfigFile, loadConfigFile, MAX_CONFIG_BYTES } = await import('../src/config/file.ts');
-const { mergeServerSettings, ConfigError } = await import('../src/config/server.ts');
+const { mergeServerSettings, mergeAdminSettings, ConfigError } = await import('../src/config/server.ts');
 const { validateRoutes } = await import('../src/runtime/site-routes.ts');
 const FP = 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89';
 const ctx = { domains: ['example.org', 'Other.Org'], adminPath: 'panel', port: 1965 };
@@ -171,4 +171,38 @@ test('config/config.example.yml stays valid', () => {
   const routes = validateRoutes(fc.routes, { domains: ['example.org'], adminPath: 'admin', port: 1965 });
   assert.equal(routes.length, 5);
   assert.deepEqual(routes.map((r) => r.type), ['files', 'static', 'dynamic', 'proxy', 'proxy']);
+});
+
+test('admin: section parses, defaults to {} and rejects bad values', () => {
+  assert.deepEqual(parseConfigFile('').admin, {});
+  assert.deepEqual(parseConfigFile('routes: []').admin, {});
+  assert.deepEqual(parseConfigFile('admin: {}').admin, {});
+  assert.deepEqual(parseConfigFile('admin:\n  path: " Panel_1 "\n  enabled: false').admin, { path: 'Panel_1', enabled: false });
+  const bad: [string, RegExp][] = [
+    ['admin: 3', /config\.yml: admin: must be a mapping/],
+    ['admin:\n  pth: x', /config\.yml: admin\.pth: unknown key/],
+    ['admin:\n  path: a/b', /config\.yml: admin\.path: /],
+    ['admin:\n  path: ""', /config\.yml: admin\.path: /],
+    ['admin:\n  path: 5', /config\.yml: admin\.path: /],
+    ['admin:\n  path: ' + JSON.stringify('a'.repeat(65)), /config\.yml: admin\.path: /],
+    ['admin:\n  enabled: "no"', /config\.yml: admin\.enabled: must be true or false/],
+  ];
+  for (const [t, re] of bad) assert.throws(() => parseConfigFile(t), (e: unknown) => e instanceof ConfigError && re.test(e.message), t);
+});
+
+test('mergeAdminSettings: env > file > default', () => {
+  assert.deepEqual(mergeAdminSettings({}, undefined), { path: 'admin', enabled: true });
+  assert.deepEqual(mergeAdminSettings({}, { path: 'p1', enabled: false }), { path: 'p1', enabled: false });
+  assert.deepEqual(mergeAdminSettings({ ADMIN_PATH: 'p2', ADMIN_ENABLED: 'true' }, { path: 'p1', enabled: false }), { path: 'p2', enabled: true });
+  assert.equal(mergeAdminSettings({ ADMIN_ENABLED: 'false' }, { enabled: true }).enabled, false);
+  assert.throws(() => mergeAdminSettings({ ADMIN_PATH: '' }, { path: 'p1' }), /ADMIN_PATH/);
+  for (const v of ['', 'yes', '1', 'TRUE']) {
+    assert.throws(() => mergeAdminSettings({ ADMIN_ENABLED: v }, {}), /ADMIN_ENABLED must be true or false/, v);
+  }
+});
+
+test('validateRoutes with adminPath null reserves nothing', () => {
+  const fc = parseConfigFile('routes:\n  - path: /admin/x\n    root: admin');
+  assert.throws(() => validateRoutes(fc.routes, { ...ctx, adminPath: 'admin' }), /admin path/);
+  assert.equal(validateRoutes(fc.routes, { ...ctx, adminPath: null }).length, 1);
 });
