@@ -74,12 +74,42 @@ export function parseReloadInterval(raw: string | undefined): number {
   if (raw !== undefined && raw.trim() === '0') return 0;
   return Math.max(100, parsePositiveInt(raw, 10_000, 3_600_000));
 }
+/** Invalid configuration: reported once at startup without a stack trace. */
+export class ConfigError extends Error {}
+/** Prints a startup ConfigError as `Configuration error: ...` and exits; other errors are rethrown. */
+function failOnConfigError<T>(build: () => T): T {
+  try {
+    return build();
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    console.error(`Configuration error: ${error.message}`);
+    process.exit(1);
+  }
+}
+const ADMIN_PATH_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * ADMIN_PATH: the single URL segment of the admin panel. Unset gives `admin`; set but empty or
+ * invalid (anything other than 1-64 of `A-Za-z0-9_-`) is a ConfigError.
+ */
+export function parseAdminPath(raw: string | undefined): string {
+  if (raw === undefined) return 'admin';
+  const value = raw.trim();
+  if (!ADMIN_PATH_RE.test(value)) {
+    throw new ConfigError(
+      'ADMIN_PATH must be a single path segment of 1-64 characters from A-Z a-z 0-9 _ - (no slashes, dots or spaces); unset it to use "admin"'
+    );
+  }
+  return value;
+}
 const proxyTrusted = parseTrustedSources(process.env.PROXY_TRUSTED_SOURCES);
 const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
 const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
 
+const adminPath = failOnConfigError(() => parseAdminPath(process.env.ADMIN_PATH));
 export const config = {
+  /** URL segment of the admin panel (ADMIN_PATH, default `admin`). */
+  adminPath,
   allowedDomains: process.env.DOMAINS
     ? process.env.DOMAINS.split(',').map((d) => d.trim())
     : ['localhost'],
@@ -93,11 +123,11 @@ export const config = {
   logTimezone: process.env.LOG_TIMEZONE || process.env.TZ || 'UTC',
   /** Shared secret for Titan only (empty = unset or too short). Never log it. */
   adminToken,
-  /** Authorized client certificate SHA-256 fingerprints (uppercase hex), for /admin and Titan. */
+  /** Authorized client certificate SHA-256 fingerprints (uppercase hex), for the admin panel and Titan. */
   adminFingerprints: fingerprints.valid,
   /** Titan is enabled only when some credential (token or fingerprint) is configured. */
   adminEnabled: adminToken !== '' || fingerprints.valid.length > 0,
-  /** The /admin panel needs at least one authorized certificate fingerprint (the token never opens it). */
+  /** The admin panel needs at least one authorized certificate fingerprint (the token never opens it). */
   adminPanelEnabled: fingerprints.valid.length > 0,
   /** Startup diagnostics about ignored credentials (no secret values). */
   adminWarnings: {
@@ -121,7 +151,7 @@ export const config = {
   backupMaxBytes: parsePositiveInt(process.env.BACKUP_MAX_BYTES, 1024 ** 3, 16 * 1024 ** 3),
   backupTimeoutMs: parsePositiveInt(process.env.BACKUP_TIMEOUT_MS, 600_000, 3_600_000),
   backupConfirmBytes: parsePositiveInt(process.env.BACKUP_CONFIRM_BYTES, 104_857_600),
-  /** tar.xz site import (/admin/import). Disabled only by IMPORT_ENABLED=false. */
+  /** tar.xz site import (<ADMIN_PATH>/import). Disabled only by IMPORT_ENABLED=false. */
   import: {
     enabled: process.env.IMPORT_ENABLED !== 'false',
     maxSize: parsePositiveInt(process.env.IMPORT_MAX_SIZE, 268_435_456, 2 * 1024 ** 3),
