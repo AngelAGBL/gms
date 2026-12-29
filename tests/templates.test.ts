@@ -138,7 +138,7 @@ test('request context variables render; client is falsy without certificate', as
   const out = await renderTemplate('ctx', '{{path}}|{{query}}|{{host}}|{{#if client}}yes{{else}}no{{/if}}', ctx);
   assert.equal(out, '/x.gmi|a b|example.org|no');
 });
-const tpl = (src: string, data: object = {}) => renderTemplate(`k:${Math.random()}`, src, data);
+const tpl = (src: string, data: Record<string, unknown> = {}) => renderTemplate(`k:${Math.random()}`, src, data);
 const cmp = (name: string, a: string, b: string) => tpl(`{{#if (${name} ${a} ${b})}}T{{else}}F{{/if}}`, { n2: 2, s2: '2', n10: 10, s10: '10', sa: 'a', sb: 'b', nul: null });
 test('eq and ne are strict', async () => {
   assert.equal(await cmp('eq', 'n2', 'n2'), 'T');
