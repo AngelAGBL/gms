@@ -2,6 +2,7 @@ import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
 import logger from './logger.ts';
 import { config } from './server.ts';
 import { LOGS_RETENTION_DAYS } from '../constants.ts';
+import { buildMongoUrl } from '../utils/mongo-url.ts';
 
 export interface Comment {
   username: string;
@@ -46,7 +47,7 @@ class Database {
   private statsCollection: Collection<StatsDoc> | null = null;
 
   async connect(): Promise<void> {
-    const mongoUrl = process.env.MONGO_URL || 'mongodb://mongo:27017';
+    const mongoUrl = buildMongoUrl();
     const dbName = process.env.MONGO_DB || 'gemini_comments';
 
     try {

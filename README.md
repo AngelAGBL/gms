@@ -166,7 +166,9 @@ Current date: {{date}}
 
 ### Environment Variables
 
-- `MONGO_URL` - MongoDB connection URL (default: `mongodb://mongo:27017`)
+- `MONGO_URL` - Full MongoDB connection URL. When set, `MONGO_HOST`, `MONGO_USER` and `MONGO_PASS` are ignored
+- `MONGO_HOST` - MongoDB `host[:port]` (default: `mongo:27017`)
+- `MONGO_USER` / `MONGO_PASS` - MongoDB credentials, authenticated against the `admin` database. Without `MONGO_USER` the connection has no authentication. Special characters are percent-encoded for you
 - `MONGO_DB` - Database name (default: `gemini_comments`)
 - `LANGUAGE` - Language tag advertised for `text/gemini` responses (default: `en`)
 - `LOG_TIMEZONE` - IANA timezone for log timestamps, e.g. `America/Mexico_City` (default: `UTC`, falls back to `TZ`)
@@ -264,6 +266,8 @@ docker compose up -d
 ```
 
 ### Docker Compose
+
+Put `server.key` and `server.crt` in `./certs/` (for a test certificate: `mkdir certs && openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=localhost -keyout certs/server.key -out certs/server.crt`). To enable MongoDB authentication, set `MONGO_USER` and `MONGO_PASS` in an uncommitted `.env` file next to `compose.yml`.
 
 The `compose.yml` file defines:
 
@@ -390,7 +394,7 @@ podman build -t gms .
 podman network create gms-demo
 podman run -d --name gms-demo-mongo --network gms-demo --network-alias mongo -v gms-demo-mongo:/data/db docker.io/library/mongo
 podman run -d --name gms-demo --network gms-demo -p 1965:1965 -e DOMAINS=localhost \
-  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -v ./server.crt:/app/server.crt:z -v ./server.key:/app/server.key:z gms
+  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -e TLS_KEY=/app/certs/server.key -e TLS_CERT=/app/certs/server.crt -v ./certs:/app/certs:ro,z gms
 echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin needs --cert client.crt --key client.key
 # Stop and clean up
 podman rm -f gms-demo gms-demo-mongo && podman network rm gms-demo && podman volume rm gms-demo-mongo

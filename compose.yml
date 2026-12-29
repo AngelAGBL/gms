@@ -3,7 +3,10 @@ services:
     image: mongo
     restart: unless-stopped
     environment:
-      MONGO_INITDB_DATABASE: gemini_comments
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-gms}
+      # Optional root user (set both in an uncommitted .env file); empty means no authentication.
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASS:-}
     volumes:
       - ./mongo:/data/db:z
 
@@ -17,6 +20,12 @@ services:
     environment:
       DOMAINS: localhost
       LANGUAGE: es
+      MONGO_HOST: mongo:27017
+      MONGO_USER: ${MONGO_USER:-}
+      MONGO_PASS: ${MONGO_PASS:-}
+      MONGO_DB: ${MONGO_DB:-gemini_comments}
+      TLS_KEY: /app/certs/server.key
+      TLS_CERT: /app/certs/server.crt
       LOG_TIMEZONE: America/Mexico_City
       # /admin needs ADMIN_CERT_FINGERPRINTS (client certificate only; ADMIN_TOKEN never opens it).
       # Titan uploads stay disabled until a token or a fingerprint is set.
@@ -29,12 +38,8 @@ services:
                       # Flow: TCP → PROXY header → TLS → Gemini request
                       # Client certificates (mTLS) are fully supported
       # TLS_RELOAD_INTERVAL_MS: "10000"  # certificate reload polling (0 disables)
-      # To reload a replaced certificate, mount a directory instead of single files:
-      # TLS_KEY: /app/certs/server.key
-      # TLS_CERT: /app/certs/server.crt   (and use "- ./certs:/app/certs:ro,z" below)
     volumes:
       - ./public:/app/public:z
-      - ./server.crt:/app/server.crt:z
-      - ./server.key:/app/server.key:z
+      - ./certs:/app/certs:ro,z
     ports:
       - 1965:1965

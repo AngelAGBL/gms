@@ -1,0 +1,19 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildMongoUrl } from '../src/utils/mongo-url.ts';
+
+test('buildMongoUrl: default host without auth', () => {
+  assert.equal(buildMongoUrl({}), 'mongodb://mongo:27017');
+});
+test('buildMongoUrl: MONGO_URL wins over the parts', () => {
+  assert.equal(buildMongoUrl({ MONGO_URL: 'mongodb://x:1', MONGO_USER: 'u', MONGO_HOST: 'h' }), 'mongodb://x:1');
+});
+test('buildMongoUrl: user and password are encoded', () => {
+  assert.equal(
+    buildMongoUrl({ MONGO_HOST: 'db:27018', MONGO_USER: 'a@b', MONGO_PASS: 'p:/w' }),
+    'mongodb://a%40b:p%3A%2Fw@db:27018/?authSource=admin',
+  );
+});
+test('buildMongoUrl: password without user is ignored', () => {
+  assert.equal(buildMongoUrl({ MONGO_PASS: 'x' }), 'mongodb://mongo:27017');
+});
