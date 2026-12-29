@@ -7,6 +7,8 @@ import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
 import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
 import { registerUserHelpers } from './templates/handlebars.ts';
 import { sweepTempFiles } from './services/files.ts';
+import { recover, startSweeper } from './services/import.ts';
+import { PUBLIC_ROOT } from './utils/safe-path.ts';
 import { loadMatchers } from './runtime/matchers.ts';
 import { attachStatsStore, createMongoStatsStore, flushStats, stats } from './services/stats.ts';
 import { attachPersistence, createMongoPersistence, flushLogs } from './services/logs.ts';
@@ -51,6 +53,18 @@ logger.info(
     ? `TLS certificate reload: checking every ${config.tls.reloadIntervalMs} ms`
     : 'TLS certificate reload: disabled (TLS_RELOAD_INTERVAL_MS=0)'
 );
+try {
+  await recover(PUBLIC_ROOT);
+} catch (error) {
+  // An unfinished import could not be undone: do not serve a half-merged site.
+  logger.error(`Import recovery failed: ${error instanceof Error ? error.message : 'error'}`);
+  process.exit(1);
+}
+startSweeper();
+logger.info(`Import: ${config.import.enabled ? 'enabled' : 'disabled'}`);
+if (config.import.enabled && config.import.allowRouteFiles) {
+  logger.warn('⚠  IMPORT_ALLOW_ROUTE_FILES=true: an imported archive can add route and style code (remote code execution by any admin certificate)');
+}
 const swept = await sweepTempFiles();
 if (swept > 0) logger.info(`Removed ${swept} orphaned Titan temp file(s)`);
 logger.info(

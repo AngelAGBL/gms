@@ -7,7 +7,10 @@ import { SafePathError, encodePathForUrl, isShadowedPath, resolveSafePath } from
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
 import { recordRejected } from '../services/admins.ts';
 import { recordTitan } from '../services/stats.ts';
-import { FileError, abortWrite, beginWrite, commitWrite, type PendingWrite } from '../services/files.ts';
+import { FileError, abortWrite, beginWrite, commitWrite } from '../services/files.ts';
+import { ImportError, beginUpload } from '../services/import.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
+import type { FileHandle } from 'node:fs/promises';
 
 export interface TitanRequest {
   host: string;
@@ -97,18 +100,34 @@ export function parseTitanLine(line: string): TitanParseResult {
   };
 }
 
-export type TitanPathKind = 'plain' | 'view' | 'denied';
+export type TitanPathKind = 'plain' | 'view' | 'import' | 'denied';
+const IMPORT_NAME_RE = /^[A-Za-z0-9._-]{1,100}\.tar\.xz$/;
 
 /**
  * Decides what a Titan path means. exactly-cased `admin/view/<path>` edits `public/<path>` (certificate
- * auth only); any other path under `admin` (case-insensitive) is denied so Titan can never
+ * auth only); exactly-cased `admin/import[/<name>.tar.xz]` stages a site archive (certificate only);
+ * any other path under `admin` (case-insensitive) is denied so Titan can never
  * write into the panel namespace; everything else is a plain upload.
  */
 export function classifyTitanPath(rel: string): { kind: TitanPathKind; rel: string } {
   const parts = rel.split('/');
   if (parts[0].toLowerCase() !== 'admin') return { kind: 'plain', rel };
   if (parts[0] === 'admin' && parts[1] === 'view' && parts.length > 2) return { kind: 'view', rel: parts.slice(2).join('/') };
+  if (
+    parts[0] === 'admin' &&
+    parts[1] === 'import' &&
+    (parts.length === 2 || (parts.length === 3 && IMPORT_NAME_RE.test(parts[2])))
+  ) {
+    return { kind: 'import', rel };
+  }
   return { kind: 'denied', rel };
+}
+
+/** Where an upload body goes: a pending site file or the import staging file. */
+interface UploadTarget {
+  fh: FileHandle;
+  commit(): Promise<void>;
+  abort(): Promise<void>;
 }
 
 let activeUploads = 0;
@@ -129,7 +148,7 @@ export async function handleTitan(
 ): Promise<void> {
   let done = false;
   let slotHeld = false;
-  let pending: PendingWrite | null = null;
+  let pending: UploadTarget | null = null;
   /** True for `admin/view/...` writes: counted as panel traffic in the statistics. */
   let adminWrite = false;
   let idleTimer: NodeJS.Timeout | undefined;
@@ -185,7 +204,7 @@ export async function handleTitan(
     if (pending) {
       const p = pending;
       pending = null;
-      await abortWrite(p);
+      await p.abort();
     }
     reply(status, meta);
   };
@@ -202,13 +221,17 @@ export async function handleTitan(
     const target = classifyTitanPath(req.rel);
     if (target.kind === 'denied') return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     const isView = target.kind === 'view';
-    adminWrite = isView;
+    const isImport = target.kind === 'import';
+    // The raw view and the import are panel features: certificate only, the token is never accepted.
+    const certOnly = target.kind !== 'plain';
+    adminWrite = certOnly;
     // public/admin is never served, so do not create content there.
     if (isView && isShadowedPath(target.rel)) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // The raw view is part of the admin panel: it needs the panel enabled and a certificate.
-    if (isView && !config.adminPanelEnabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+    if (certOnly && !config.adminPanelEnabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+    if (isImport && !config.import.enabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // Authentication (cert fingerprint or token), rate limited on token guesses.
-    const token = isView ? undefined : req.token;
+    const token = certOnly ? undefined : req.token;
     if (token !== undefined) {
       const wait = checkRate(clientAddress);
       if (wait > 0) return reply(StatusCode.SLOW_DOWN, String(wait));
@@ -220,21 +243,24 @@ export async function handleTitan(
         return reply(StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Credentials required');
       }
       if (token !== undefined) recordFail(clientAddress);
-      if (isView && auth.certPresented) recordRejected(auth.fingerprint);
+      if (certOnly && auth.certPresented) recordRejected(auth.fingerprint);
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
-    if (req.size > config.titanMaxSize) {
-      return reply(StatusCode.BAD_REQUEST, `Bad Request: size exceeds limit of ${config.titanMaxSize}`);
+    const maxSize = isImport ? config.import.maxSize : config.titanMaxSize;
+    if (req.size > maxSize || (isImport && req.size === 0)) {
+      return reply(StatusCode.BAD_REQUEST, `Bad Request: size exceeds limit of ${maxSize}`);
     }
 
-    let rel: string;
-    try {
-      rel = (await resolveSafePath(target.rel)).rel;
-    } catch (error) {
-      if (error instanceof SafePathError && error.code === 'FORBIDDEN') {
-        return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+    let rel = '';
+    if (!isImport) {
+      try {
+        rel = (await resolveSafePath(target.rel)).rel;
+      } catch (error) {
+        if (error instanceof SafePathError && error.code === 'FORBIDDEN') {
+          return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+        }
+        return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
       }
-      return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
     }
 
     if (activeUploads >= config.titanMaxConcurrent || (uploadsByAddress.get(clientAddress) ?? 0) >= MAX_UPLOADS_PER_ADDRESS) {
@@ -246,8 +272,15 @@ export async function handleTitan(
     socket.once('close', release);
 
     try {
-      pending = await beginWrite(rel);
+      if (isImport) pending = await beginUpload(PUBLIC_ROOT);
+      else {
+        const w = await beginWrite(rel);
+        pending = { fh: w.fh, commit: () => commitWrite(w), abort: () => abortWrite(w) };
+      }
     } catch (error) {
+      if (error instanceof ImportError) {
+        return reply(StatusCode.TEMPORARY_FAILURE, error.code === 'BUSY' ? 'Import in progress' : 'Storage error');
+      }
       if (error instanceof FileError) {
         if (error.code === 'BAD_PATH') return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
         if (error.code === 'IO' || error.code === 'NOT_FOUND') {
@@ -273,15 +306,20 @@ export async function handleTitan(
         await write.fh.sync();
       } catch (error) {
         pending = null;
-        await abortWrite(write);
+        await write.abort();
         logger.error(`Titan sync failed: ${error}`);
         return reply(StatusCode.TEMPORARY_FAILURE, 'Storage error');
       }
       try {
         pending = null;
-        await commitWrite(write);
+        await write.commit();
       } catch (error) {
         pending = null;
+        if (error instanceof ImportError) {
+          if (error.code === 'NOT_XZ') return reply(StatusCode.BAD_REQUEST, 'Bad Request: not an xz archive');
+          logger.error(`Titan import commit failed (${error.code})`);
+          return reply(StatusCode.TEMPORARY_FAILURE, error.code === 'BUSY' ? 'Import in progress' : 'Storage error');
+        }
         const code = error instanceof FileError ? error.code : 'IO';
         if (code === 'IS_DIR' || code === 'FORBIDDEN') {
           return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
@@ -292,10 +330,11 @@ export async function handleTitan(
       if (done) return;
       done = true;
       const portPart = req.port && req.port !== 1965 ? `:${req.port}` : '';
-      logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
+      if (isImport) logger.info(`Titan import upload: ${total} bytes via ${auth.method} from ${clientAddress}`);
+      else logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
       recordTitan({ status: StatusCode.REDIRECT_TEMPORARY, bytes: total, address: clientAddress, admin: adminWrite });
-      audit(isView ? 'titan-view-write' : 'titan-upload', rel, auth.method, clientAddress);
-      const where = isView ? `admin/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
+      audit(isImport ? 'import-upload' : isView ? 'titan-view-write' : 'titan-upload', isImport ? '-' : rel, auth.method, clientAddress);
+      const where = isImport ? 'admin/import' : isView ? `admin/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
       sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${where}`);
     };
 
@@ -328,7 +367,7 @@ export async function handleTitan(
         done = true;
         const p = pending;
         pending = null;
-        if (p) void abortWrite(p);
+        if (p) void p.abort();
         logger.warn(`Titan upload aborted by client ${clientAddress}`);
       }
       release();
@@ -343,7 +382,7 @@ export async function handleTitan(
 
     totalTimer = setTimeout(
       () => void fail(StatusCode.TEMPORARY_FAILURE, 'Timeout'),
-      config.titanTimeoutMs
+      isImport ? config.import.uploadTimeoutMs : config.titanTimeoutMs
     );
     resetIdle();
 

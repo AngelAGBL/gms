@@ -36,6 +36,7 @@ import {
 } from '../services/admins.ts';
 import { safeEqual } from '../services/auth.ts';
 import { handleLogs } from './logs.ts';
+import { handleImport } from './import.ts';
 import { getSnapshot, STATS_PERIODS, type StatsPeriod } from '../services/stats.ts';
 import { barRows, sparkline } from '../utils/charts.ts';
 import { BackupError, backupName, isBackupBusy, isBackupName, startBackup, walkSite } from '../services/backup.ts';
@@ -184,7 +185,7 @@ export async function handleAdmin(
   }
 }
 
-const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|uadd|udel|uapprove)$/;
+const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|uadd|udel|uapprove|idiscard|iapply)$/;
 /** Suffix for redirects: the target page shows a result line for it. */
 const done = (action: string) => `?done-${action}`;
 /** Result line for a `?done-<action>` query (whitelisted, never echoes input). */
@@ -235,6 +236,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/logs/ 📜 ${t('logs')}`,
     `=> ${c.base}/stats 📈 ${t('stats')}`,
     `=> ${c.base}/backup 💾 ${t('backup')}`,
+    `=> ${c.base}/import 📥 ${t('import')}`,
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
@@ -260,6 +262,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         ...sec('sec_state'),
         `=> ${c.base}/stats 📈 ${t('stats')}`,
         `=> ${c.base}/backup 💾 ${t('backup')}`,
+        `=> ${c.base}/import 📥 ${t('import')}`,
         `=> ${c.base}/status 📊 ${t('status')}`,
         `=> ${c.base}/log 🕘 ${t('log')}`,
         ...sec('sec_help'),
@@ -286,6 +289,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       if (tail.length === 0) return backupPage(c);
       if (tail.length > 1 || !isBackupName(tail[0])) return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
       return backupDownload(c, input);
+    case 'import':
+      return handleImport(importCtx(c), tail, input);
     case 'status':
       return statusPage(c);
     case 'log':
@@ -295,6 +300,21 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
     default:
       return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
   }
+}
+
+function importCtx(c: Ctx) {
+  return {
+    socket: c.socket,
+    base: c.base,
+    address: c.address,
+    hostname: c.hostname,
+    send: (status: number, meta: string) => send(c.socket, status, meta),
+    page: (lines: string[]) => page(c.socket, lines),
+    head: (title: string) => head(c, title),
+    sec,
+    navLinks: () => navLinks(c),
+    flash: flashLines,
+  };
 }
 
 function logsCtx(c: Ctx) {
@@ -343,7 +363,7 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
     ...sec('sec_actions'),
     `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
     `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
-    ...(dir === '' ? [`=> ${c.base}/backup 💾 ${t('backup')}`] : []),
+    ...(dir === '' ? [`=> ${c.base}/backup 💾 ${t('backup')}`, `=> ${c.base}/import 📥 ${t('import')}`] : []),
     ...sec('sec_contents'),
     '',
   ];
@@ -813,6 +833,11 @@ function helpPage(c: Ctx) {
     t('help_stats'),
     '',
     t('help_backup'),
+    '',
+    t('help_import'),
+    '```',
+    `node scripts/titan-client.ts titan --host ${host} --port ${port} --path /admin/import --file ./site.tar.xz --cert client.crt --key client.key`,
+    '```',
     ...navLinks(c),
   ]);
 }

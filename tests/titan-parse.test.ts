@@ -71,6 +71,13 @@ test('classifyTitanPath', () => {
   assert.deepEqual(classifyTitanPath('administrator/x'), { kind: 'plain', rel: 'administrator/x' });
   assert.deepEqual(classifyTitanPath('admin/view/a/b.gmi'), { kind: 'view', rel: 'a/b.gmi' });
   assert.deepEqual(classifyTitanPath('admin/view/admin/x'), { kind: 'view', rel: 'admin/x' });
+  assert.deepEqual(classifyTitanPath('admin/import'), { kind: 'import', rel: 'admin/import' });
+  assert.deepEqual(classifyTitanPath('admin/import/site-1.0_a.tar.xz'), { kind: 'import', rel: 'admin/import/site-1.0_a.tar.xz' });
+  const badImport = [
+    'admin/import/site.tar.gz', 'admin/import/site.TAR.XZ', 'admin/import/.tar.xz', 'admin/import/a b.tar.xz', 'admin/import/a/b.tar.xz',
+    'admin/import/' + 'a'.repeat(101) + '.tar.xz', 'admin/Import', 'Admin/import', 'ADMIN/import/x.tar.xz', 'admin/import/x.tar.xz/y', 'admin/import/',
+  ];
+  for (const p of badImport) assert.equal(classifyTitanPath(p).kind, 'denied', p);
   for (const p of ['admin', 'admin/x', 'admin/view', 'admin/files/x', 'admin/raw/x', 'ADMIN/view/x', 'Admin/view/x', 'admin/View/x']) {
     assert.equal(classifyTitanPath(p).kind, 'denied', p);
   }
