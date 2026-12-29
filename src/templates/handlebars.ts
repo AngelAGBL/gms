@@ -2,19 +2,13 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
-import { config } from '../config/server.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
 
-/** Absolute path to the public/ directory, resolved from this module. */
-const PUBLIC_DIR = path.resolve(
-  path.dirname(new URL(import.meta.url).pathname),
-  '../../',
-  config.publicDir
-);
 
 /** Resolves a (possibly leading-slash) URL path to an absolute file path. */
 const resolvePublicPath = (url: string): string =>
-  path.resolve(PUBLIC_DIR, url.startsWith('/') ? url.slice(1) : url);
+  path.resolve(PUBLIC_ROOT, url.startsWith('/') ? url.slice(1) : url);
 
 const splitStyles = (styles: string): string[] => styles.split(' ').map((s) => s.trim());
 
@@ -88,7 +82,7 @@ export function registerHandlebarsHelpers(): void {
     'listGmiFiles',
     function (directory: string, currentFile?: string) {
       try {
-        const dirPath = path.resolve(PUBLIC_DIR, directory);
+        const dirPath = path.resolve(PUBLIC_ROOT, directory);
         if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) {
           return '';
         }
@@ -134,7 +128,7 @@ const USER_STYLES_FILES = ['.styles.ts', '.styles.js', '.styles.mjs'];
  */
 export async function registerUserHelpers(): Promise<void> {
   for (const file of USER_STYLES_FILES) {
-    const fullPath = path.resolve(PUBLIC_DIR, file);
+    const fullPath = path.resolve(PUBLIC_ROOT, file);
     if (!fs.existsSync(fullPath)) continue;
 
     try {

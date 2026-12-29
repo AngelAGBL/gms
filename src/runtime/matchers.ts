@@ -1,17 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
-import { config } from '../config/server.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 
 /** A route matcher validates a captured segment value. */
 export type MatchFn = (value: string) => boolean;
 
-/** Absolute path to the public/ directory. */
-const PUBLIC_ROOT = path.resolve(
-  path.dirname(new URL(import.meta.url).pathname),
-  '../../',
-  config.publicDir
-);
 
 const USER_MATCHERS_FILES = ['.matchers.ts', '.matchers.js', '.matchers.mjs'];
 

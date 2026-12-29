@@ -9,17 +9,12 @@ import { detectCharset } from '../utils/charset.ts';
 import { getClientCertificate } from '../utils/certificate.ts';
 import { registerHandlebarsHelpers } from '../templates/handlebars.ts';
 import { getComments, addComment, formatComments } from '../services/comments.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 import type { GeminiSocket } from '../types.ts';
 
 // Register Handlebars helpers once when this module loads.
 registerHandlebarsHelpers();
 
-/** Absolute path to the public/ directory. */
-const PUBLIC_ROOT = path.resolve(
-  path.dirname(new URL(import.meta.url).pathname),
-  '../../',
-  config.publicDir
-);
 
 /** Template tag that opts a page into the comments system. */
 const COMMENTS_TAG = '{{{comments}}}';

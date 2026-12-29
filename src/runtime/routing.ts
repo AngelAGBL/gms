@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { config } from '../config/server.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 import { SCRIPT_EXTENSIONS } from './scripts.ts';
 import { accept } from './matchers.ts';
 
@@ -10,12 +10,6 @@ export const MODULE_EXTENSIONS = ['.ts', '.js', '.mjs'];
 /** All dynamic-route extensions, in resolution priority order. */
 export const ROUTE_EXTENSIONS = [...MODULE_EXTENSIONS, ...SCRIPT_EXTENSIONS];
 
-/** Absolute path to the public/ directory. */
-const PUBLIC_ROOT = path.resolve(
-  path.dirname(new URL(import.meta.url).pathname),
-  '../../',
-  config.publicDir
-);
 
 export interface RouteMatch {
   fullPath: string;
