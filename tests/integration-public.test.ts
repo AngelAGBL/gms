@@ -37,6 +37,7 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     w('users/[id]/+index.ts', 'export default (ctx: any) => `id=${ctx.params.id}`;');
     w('docs/+[...rest].ts', 'export default (ctx: any) => `rest=${ctx.params.rest}`;');
     w('ctx.gmi', '{{path}}|{{query}}|{{host}}|{{#if client}}cn={{client.cn}} fp={{client.fingerprint}}{{else}}anon{{/if}}');
+    w('blog/post.gmi', '{{{breadcrumbs}}}');
     w('+hello.js', 'export default () => "hello one";');
   });
   after(async () => {
@@ -83,6 +84,9 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     const r = await G('/ctx.gmi', { cert: fs.readFileSync(id.cert), key: fs.readFileSync(id.key) });
     assert.equal(r.body.toString(), `/ctx.gmi||localhost|cn=alice fp=${id.fp}`);
     assert.ok(!srv.output().includes(id.fp), 'fingerprint must not appear in server output');
+  });
+  test('breadcrumbs render the request path', async () => {
+    assert.equal((await get('/blog/post.gmi')).body, '=> / home\n=> /blog/ blog\n=> /blog/post.gmi post.gmi');
   });
   test('dynamic routes', async () => {
     assert.equal((await get('/users/42/')).body, 'id=42');

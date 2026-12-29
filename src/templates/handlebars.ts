@@ -64,6 +64,28 @@ export function registerHandlebarsHelpers(): void {
   Handlebars.registerHelper('not', (value: unknown) => !value);
 
   /**
+   * Navigation trail for the requested path (`path` in the template data).
+   * Usage: {{{breadcrumbs}}} or {{{breadcrumbs "start"}}} (root label, default "home").
+   * Directories get a trailing slash so they resolve to their index.gmi.
+   */
+  Handlebars.registerHelper('breadcrumbs', function (...args: any[]) {
+    const options = args[args.length - 1];
+    const rootLabel = typeof args[0] === 'string' && args.length > 1 ? sanitizeLabel(args[0]) : 'home';
+    const requested = options?.data?.root?.path;
+    const segments = (typeof requested === 'string' ? requested : '/').split('/').filter(Boolean);
+    const isDirectory = typeof requested === 'string' && requested.endsWith('/');
+    const lines = [`=> / ${rootLabel || 'home'}`];
+    let href = '';
+    segments.forEach((segment, i) => {
+      href += '/' + segment;
+      const last = i === segments.length - 1;
+      const url = last && !isDirectory ? href : href + '/';
+      lines.push(`=> ${url} ${sanitizeLabel(decodeSegment(segment)) || segment}`);
+    });
+    return new Handlebars.SafeString(lines.join('\n'));
+  });
+
+  /**
    * ANSI styling helper.
    * Usage: {{#ansi "bold f#ff0000"}}text{{/ansi}}
    */

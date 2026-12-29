@@ -173,3 +173,13 @@ test('and, or, not combine and nest', async () => {
   assert.equal(await tpl('{{#if (and (gt n 5) (not (eq s "x")))}}T{{else}}F{{/if}}', d), 'F');
   assert.equal(await tpl('{{#if (eq host "x")}}T{{else}}F{{/if}}', { host: 'x' }), 'T');
 });
+const crumbs = (p: string, args = '') => tpl(`{{{breadcrumbs${args}}}}`, { path: p });
+test('breadcrumbs', async () => {
+  assert.equal(await crumbs('/'), '=> / home');
+  assert.equal(await tpl('{{{breadcrumbs}}}', {}), '=> / home');
+  assert.equal(await crumbs('/blog/post.gmi'), '=> / home\n=> /blog/ blog\n=> /blog/post.gmi post.gmi');
+  assert.equal(await crumbs('/blog/'), '=> / home\n=> /blog/ blog');
+  assert.equal(await crumbs('/a%20b/c.gmi'), '=> / home\n=> /a%20b/ a b\n=> /a%20b/c.gmi c.gmi');
+  assert.equal(await crumbs('/blog/x.gmi', ' "start"'), '=> / start\n=> /blog/ blog\n=> /blog/x.gmi x.gmi');
+  assert.equal(await crumbs('/a%0Ab/x', ' "s\nt"'), '=> / s t\n=> /a%0Ab/ a b\n=> /a%0Ab/x x');
+});
