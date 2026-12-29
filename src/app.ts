@@ -101,6 +101,11 @@ if (config.proxyTrustedSources && config.proxyTrustedSources.invalid > 0) {
 if (config.proxyEnabled && !config.proxyTrustedSources) {
   logger.warn('⚠  PROXY=true without PROXY_TRUSTED_SOURCES: any client can forge its address with a PROXY header');
 }
+if (config.defaultHost) {
+  logger.info(
+    `Default host (_): requests for hosts not in ${config.allowedDomains.length > 0 ? config.allowedDomains.join(', ') : 'none'} are served from public/ (admin panel and Titan stay limited to the listed domains)`
+  );
+}
 if (config.configFile.loaded) {
   logger.info(`Config file: ${config.configFile.path} (${config.fileRoutes.length} routes)`);
 } else if (config.configFile.explicit) {

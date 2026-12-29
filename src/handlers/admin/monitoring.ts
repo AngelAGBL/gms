@@ -27,7 +27,7 @@ export async function statusPage(c: Ctx): Promise<void> {
     `* ${t('st_uptime', Math.round((Date.now() - startedAt) / 1000))}`,
     `* ${t('st_node', process.version)}`,
     `* ${t('st_lang', L(config.lang))}`,
-    `* ${t('st_domains', L(config.allowedDomains.join(', ')))}`,
+    `* ${t('st_domains', L([...config.allowedDomains, ...(config.defaultHost ? ['_'] : [])].join(', ')))}`,
     `* ${t('st_port', String(config.port))}`,
     `* ${t('st_proxy', yn(config.proxyEnabled))}`,
     ...sec('sec_security'),

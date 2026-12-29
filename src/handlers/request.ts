@@ -70,7 +70,14 @@ export async function handleRequest(
     const wild = listed ? undefined : matchWildcardRoute(getSiteRoutes(), hostname, pathname);
     const panelPrefix = config.adminPanelDisabled ? null : config.adminPath;
     const underAdmin = panelPrefix !== null && (pathname === panelPrefix || pathname.startsWith(`${panelPrefix}/`));
-    if (!listed && (!wild || underAdmin)) {
+    const defaultHost = !listed && config.defaultHost && (!wild || underAdmin);
+    if (defaultHost && underAdmin) {
+      // Never the panel, and not the public/<ADMIN_PATH> content shadowed on listed hosts.
+      socket.write(`${StatusCode.NOT_FOUND} Not Found\r\n`);
+      logger.warn(`Not found: ${pathname}`);
+      return;
+    }
+    if (!listed && !defaultHost && (!wild || underAdmin)) {
       socket.write(`${StatusCode.PROXY_REQUEST_REFUSED} Proxy request refused\r\n`);
       // Host only: the query may carry secrets.
       logger.error(`Rejected domain: ${hostname}`);
@@ -92,7 +99,7 @@ export async function handleRequest(
       return;
     }
     // Config-file routes (first match wins) pick the handler and may map the path under a root.
-    const siteRoute = listed ? matchSiteRoute(getSiteRoutes(), hostname, pathname) : wild;
+    const siteRoute = listed ? matchSiteRoute(getSiteRoutes(), hostname, pathname) : defaultHost ? undefined : wild;
     if (siteRoute?.type === 'proxy') {
       // The proxy logs host, path and status itself: no query, no client certificate data.
       await proxyToUpstream(socket as tls.TLSSocket, siteRoute, { hostname, pathname, rawQuery: input, clientAddress });
