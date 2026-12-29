@@ -25,6 +25,7 @@ import {
   AdminError,
   addAdmin,
   approveRejected,
+  APPROVE_PREFIX_LEN,
   getEffectiveEntries,
   labelForFingerprint,
   listAdmins,
@@ -553,7 +554,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
     }
     case 'uapprove': {
       const prefix = (pathParts[0] ?? '').toUpperCase();
-      if (!/^[0-9A-F]{8}$/.test(prefix)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+      if (!new RegExp(`^[0-9A-F]{${APPROVE_PREFIX_LEN}}$`).test(prefix)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
       if (!has) return ask('p_uapprove', prefix);
       const [typed = '', ...words] = value().trim().split(/\s+/);
       if (typed.toUpperCase() !== prefix) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));

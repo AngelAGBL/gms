@@ -184,6 +184,8 @@ export async function removeAdmin(id: string): Promise<void> {
 }
 
 // --- Rejected fingerprints (memory only, bounded, never auto-approved) ---------------
+/** Hex characters of a rejected fingerprint shown and required to approve it (16 = 64 bits). */
+export const APPROVE_PREFIX_LEN = 16;
 interface RejectedState { firstSeen: number; lastSeen: number; count: number }
 const rejected = new Map<string, RejectedState>();
 
@@ -206,17 +208,17 @@ export function recordRejected(fingerprint: string | null, now: number = Date.no
 
 export interface RejectedView { prefix: string; firstSeen: Date; lastSeen: Date; count: number }
 
-/** Newest first, 8-hex prefix only. */
+/** Newest first, {@link APPROVE_PREFIX_LEN}-hex prefix only (never the full fingerprint). */
 export function listRejected(): RejectedView[] {
   return [...rejected.entries()]
-    .map(([fp, s]) => ({ prefix: fp.slice(0, 8), firstSeen: new Date(s.firstSeen), lastSeen: new Date(s.lastSeen), count: s.count }))
+    .map(([fp, s]) => ({ prefix: fp.slice(0, APPROVE_PREFIX_LEN), firstSeen: new Date(s.firstSeen), lastSeen: new Date(s.lastSeen), count: s.count }))
     .sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime());
 }
 
-/** Stores the rejected fingerprint whose 8-hex prefix matches exactly one ring entry. */
+/** Stores the rejected fingerprint whose full {@link APPROVE_PREFIX_LEN}-hex prefix matches exactly one ring entry. */
 export async function approveRejected(prefix: string, label: string, createdBy: string): Promise<AdminEntry> {
   const p = prefix.toUpperCase();
-  if (!/^[0-9A-F]{8}$/.test(p)) throw new AdminError('NO_MATCH');
+  if (!new RegExp(`^[0-9A-F]{${APPROVE_PREFIX_LEN}}$`).test(p)) throw new AdminError('NO_MATCH');
   const matches = [...rejected.keys()].filter((fp) => fp.startsWith(p));
   if (matches.length !== 1) throw new AdminError('NO_MATCH');
   const entry = await addAdmin(matches[0], label, createdBy);

@@ -129,3 +129,48 @@ describe('persistence', () => {
     assert.equal(stored.length, 1000);
   });
 });
+describe('Mongo adapter: timeout then success does not duplicate rows', () => {
+  test('requeued entries are re-sent with the same _id and duplicate-key errors are ignored', async () => {
+    resetLogsForTests();
+    const rows = new Map<string, unknown>();
+    let slow = true;
+    const fakeCol = {
+      insertMany: async (docs: Array<{ _id: { toHexString(): string } }>) => {
+        const dups: Array<{ code: number }> = [];
+        for (const d of docs) {
+          const id = d._id.toHexString();
+          if (rows.has(id)) dups.push({ code: 11000 });
+          else rows.set(id, d);
+        }
+        if (slow) await new Promise((r) => setTimeout(r, 2000)); // outlasts the 1.5 s timeout; rows are stored
+        if (dups.length) throw Object.assign(new Error('E11000'), { code: 11000, writeErrors: dups });
+      },
+    };
+    attachPersistence(logs.createMongoPersistence(fakeCol as never));
+    ingestLine(line(30, 'one'));
+    ingestLine(line(30, 'two'));
+    await flushLogs(); // times out -> requeued, but Mongo has both rows
+    assert.equal(rows.size, 2);
+    slow = false;
+    await flushLogs(); // retry hits duplicate keys only -> treated as success
+    assert.equal(rows.size, 2, 'no duplicate rows');
+    await flushLogs();
+    ingestLine(line(30, 'three'));
+    await flushLogs();
+    assert.equal(rows.size, 3);
+  });
+  test('only duplicate-key bulk errors are swallowed', () => {
+    assert.equal(logs.onlyDuplicateKeyErrors({ writeErrors: [{ code: 11000 }] }), true);
+    assert.equal(logs.onlyDuplicateKeyErrors({ writeErrors: [{ code: 11000 }, { code: 2 }] }), false);
+    assert.equal(logs.onlyDuplicateKeyErrors(new Error('x')), false);
+  });
+});
+describe('admin request logging', () => {
+  test('ids and fingerprint prefixes of /admin/do/* are redacted', async () => {
+    const { redactAdminPath } = await import('../src/handlers/request.ts');
+    assert.equal(redactAdminPath('admin/do/uapprove/0123456789ABCDEF'), 'admin/do/uapprove/[redacted]');
+    assert.equal(redactAdminPath('admin/do/udel/0123456789abcdef01234567'), 'admin/do/udel/[redacted]');
+    assert.equal(redactAdminPath('admin/do/cdel/0123456789abcdef01234567'), 'admin/do/cdel/[redacted]');
+    assert.equal(redactAdminPath('admin/do/rm/docs/a.gmi'), 'admin/do/rm/docs/a.gmi');
+  });
+});

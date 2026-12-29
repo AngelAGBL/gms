@@ -1,5 +1,5 @@
 import { Writable } from 'node:stream';
-import type { Collection } from 'mongodb';
+import { ObjectId, type Collection } from 'mongodb';
 import { LOGS_RING_SIZE } from '../constants.ts';
 import { config } from '../config/server.ts';
 import type { LogDoc } from '../config/database.ts';
@@ -188,11 +188,31 @@ export function detachPersistence(): void {
   timer = null;
 }
 
+// Each entry gets one _id the first time it is persisted. A batch that timed out here may still
+// succeed in MongoDB; when it is requeued and sent again, the same _id makes the retry a duplicate
+// key (ignored) instead of a second row.
+const entryIds = new WeakMap<LogEntry, ObjectId>();
+const idFor = (e: LogEntry): ObjectId => {
+  let id = entryIds.get(e);
+  if (!id) entryIds.set(e, (id = new ObjectId()));
+  return id;
+};
+const DUPLICATE_KEY = 11000;
+/** True when a bulk-write error consists only of duplicate-key errors (rows already stored). */
+export function onlyDuplicateKeyErrors(err: unknown): boolean {
+  const w = (err as { writeErrors?: unknown } | null)?.writeErrors;
+  const list = Array.isArray(w) ? (w as Array<{ code?: unknown }>) : w ? [w as { code?: unknown }] : [];
+  return list.length > 0 && list.every((x) => x.code === DUPLICATE_KEY);
+}
 /** MongoDB adapter for `attachPersistence`. */
 export function createMongoPersistence(col: Collection<LogDoc>): LogPersistence {
   return {
     async insertMany(docs) {
-      await col.insertMany(docs.map((d) => ({ ts: d.ts, time: d.time, level: d.level, msg: d.msg })), { ordered: false });
+      try {
+        await col.insertMany(docs.map((d) => ({ _id: idFor(d), ts: d.ts, time: d.time, level: d.level, msg: d.msg })), { ordered: false });
+      } catch (err) {
+        if (!onlyDuplicateKeyErrors(err)) throw err;
+      }
     },
     async find({ level, text, skip, limit }) {
       const filter: Record<string, unknown> = {};

@@ -138,19 +138,20 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(fs.existsSync(path.join(srv.pub, 'bob.gmi')), false);
     });
 
-    test('rejected fingerprints show an 8-hex prefix only and need a matching prefix to approve', async () => {
+    test('rejected fingerprints show a 16-hex prefix only and need a matching prefix to approve', async () => {
       assert.equal((await as(carolCert, '/')).status, 61);
       assert.equal((await T('/admin/view/index.gmi', 'x', cert(viewerCert))).status, 61);
       const body = (await as(rootCert, '/users')).body.toString();
-      const carol = hex(carolCert).slice(0, 8);
-      const viewer = hex(viewerCert).slice(0, 8);
+      const carol = hex(carolCert).slice(0, 16);
+      const viewer = hex(viewerCert).slice(0, 16);
       assert.ok(body.includes(carol) && body.includes(viewer));
-      assert.ok(!body.includes(hex(carolCert)) && !body.includes(hex(viewerCert).slice(0, 16)));
+      assert.ok(!body.includes(hex(carolCert)) && !body.includes(hex(viewerCert).slice(0, 17)));
       assert.match(body, new RegExp(`/admin/do/uapprove/${carol}`));
       assert.equal((await as(carolCert, '/')).status, 61); // never auto-approved
       assert.equal((await as(rootCert, `/do/uapprove/${carol}`)).status, 10);
       assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${viewer} carol`))).status, 59);
       assert.equal((await as(rootCert, '/do/uapprove/DEADBEEF', enc('DEADBEEF x'))).status, 59);
+      assert.equal((await as(rootCert, `/do/uapprove/${carol.slice(0, 8)}`)).status, 59); // short prefix refused
       assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${carol} carol`))).header, '30 /admin/users?done-uapprove');
       assert.equal((await as(carolCert, '/')).status, 20);
       assert.ok(!(await as(rootCert, '/users')).body.toString().includes(`/uapprove/${carol}`));

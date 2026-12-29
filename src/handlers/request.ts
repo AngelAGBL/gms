@@ -9,6 +9,13 @@ import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
 
 /**
+ * Hides the id/fingerprint-prefix segment of `admin/do/{udel,uapprove,cdel}/<x>` so it never reaches
+ * the info log (the add/remove audit lines are logged separately and carry labels only).
+ */
+export function redactAdminPath(pathname: string): string {
+  return pathname.replace(/^(admin\/do\/(?:udel|uapprove|cdel))\/[^/]*/, '$1/[redacted]');
+}
+/**
  * Handles an incoming Gemini protocol request: validates the URL, enforces
  * domain/path policy, and dispatches to a dynamic route or static file.
  *
@@ -47,7 +54,7 @@ export async function handleRequest(
     if (pathname === 'admin' || pathname.startsWith('admin/')) {
       // The log viewer is not logged at info (viewing logs must not create log lines).
       const quiet = pathname === 'admin/logs' || pathname.startsWith('admin/logs/');
-      (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${pathname} from ${clientAddress}`);
+      (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${redactAdminPath(pathname)} from ${clientAddress}`);
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
       return;
     }

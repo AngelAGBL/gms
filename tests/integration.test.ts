@@ -34,7 +34,7 @@ for (const mode of ['normal', 'proxy'] as const) {
       walk(srv.pub);
       return found;
     };
-    // Authorized certificate: no login, no id in any URL.
+    // Authorized certificate: no login, no session id in any URL.
     const A = (p: string, input = '') => G(`/admin${p}${input ? '?' + input : ''}`, cert(adminCert));
 
     before(async () => {

@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { config } from '../src/config/server.ts';
 import {
-  AdminError, addAdmin, approveRejected, getEffectiveFingerprints, listAdmins, listRejected,
+  AdminError, APPROVE_PREFIX_LEN, addAdmin, approveRejected, getEffectiveFingerprints, listAdmins, listRejected,
   recordRejected, removeAdmin, setAdminStoreForTests, isValidLabel, MAX_REJECTED, MAX_STORED_ADMINS,
   type AdminStore, type StoredAdmin,
 } from '../src/services/admins.ts';
@@ -154,11 +154,11 @@ test('rejected ring is bounded at 20 and never auto-approves', async () => {
   for (let i = 0; i < 30; i++) recordRejected(fp(i + 1), 1000 + i);
   const list = listRejected();
   assert.equal(list.length, MAX_REJECTED);
-  assert.ok(list.every((r) => r.prefix.length === 8));
+  assert.ok(list.every((r) => r.prefix.length === APPROVE_PREFIX_LEN));
   assert.ok(!(await getEffectiveFingerprints()).includes(fp(30)));
   assert.equal(store.docs.length, 0);
   recordRejected(fp(30), 5000);
-  assert.equal(listRejected().find((r) => r.prefix === fp(30).slice(0, 8))!.count, 2);
+  assert.equal(listRejected().find((r) => r.prefix === fp(30).slice(0, APPROVE_PREFIX_LEN))!.count, 2);
   recordRejected(null);
   assert.equal(listRejected().length, MAX_REJECTED);
 });
@@ -166,13 +166,16 @@ test('rejected ring is bounded at 20 and never auto-approves', async () => {
 test('approve needs a prefix matching exactly one ring entry', async () => {
   recordRejected(fp(1));
   assert.equal(await code(approveRejected('DEADBEEF', 'x', 'root')), 'NO_MATCH');
+  // a short (8-hex) prefix of a real entry is no longer enough
+  assert.equal(await code(approveRejected(fp(1).slice(0, 8), 'x', 'root')), 'NO_MATCH');
+  assert.equal(await code(approveRejected(fp(1), 'x', 'root')), 'NO_MATCH');
   assert.equal(await code(approveRejected('0101', 'x', 'root')), 'NO_MATCH');
-  const e = await approveRejected(fp(1).slice(0, 8).toLowerCase(), 'bob', 'root');
+  const e = await approveRejected(fp(1).slice(0, APPROVE_PREFIX_LEN).toLowerCase(), 'bob', 'root');
   assert.equal(e.fingerprint, fp(1));
   assert.equal(listRejected().length, 0);
   assert.ok((await getEffectiveFingerprints()).includes(fp(1)));
-  const ambiguous = 'AB'.repeat(4);
-  recordRejected(ambiguous + 'C'.repeat(56));
-  recordRejected(ambiguous + 'D'.repeat(56));
+  const ambiguous = "AB".repeat(APPROVE_PREFIX_LEN / 2);
+  recordRejected(ambiguous + 'C'.repeat(64 - APPROVE_PREFIX_LEN));
+  recordRejected(ambiguous + 'D'.repeat(64 - APPROVE_PREFIX_LEN));
   assert.equal(await code(approveRejected(ambiguous, 'x', 'root')), 'NO_MATCH');
 });
