@@ -51,6 +51,10 @@ export interface FileConfig {
   routes: FileRoute[];
 }
 type Obj = Record<string, unknown>;
+/** `*` (catch-all) or `*.<hostname>` (one extra leftmost label); the suffix must be a plain DNS name. */
+const WILDCARD_SUFFIX_RE = /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
+const isWildcardPattern = (h: string): boolean =>
+  h === '*' || (h.startsWith('*.') && WILDCARD_SUFFIX_RE.test(h.slice(2)) && !net.isIP(h.slice(2)));
 const HOST_RE = /^[A-Za-z0-9._:[\]-]{1,255}$/;
 const SEGMENT_RE = /^[A-Za-z0-9._~-]{1,255}$/;
 const ADMIN_PATH_FILE_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -196,7 +200,7 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
   };
   if (o.host !== undefined) {
     const h = asString(o.host, src, `${key}.host`, 255);
-    if (!HOST_RE.test(h)) throw fail(src, `${key}.host`, 'not a valid host name');
+    if (!isWildcardPattern(h) && !HOST_RE.test(h)) throw fail(src, `${key}.host`, 'not a valid host name or wildcard (`*` or `*.example.org`)');
     route.host = h.toLowerCase();
   }
   if (type !== 'proxy') {

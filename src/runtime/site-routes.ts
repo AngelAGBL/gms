@@ -14,6 +14,19 @@ export interface RouteContext {
 const LOOPBACK_NAMES = new Set(['localhost', '0.0.0.0', '::', '::1']);
 const isLoopbackHost = (host: string): boolean =>
   LOOPBACK_NAMES.has(host) || host.endsWith('.localhost') || (net.isIPv4(host) && host.startsWith('127.')) || host.startsWith('::ffff:127.');
+/** `*` or `*.example.org` (syntax is enforced by the config parser). */
+export const isWildcardHost = (h: string): boolean => h === '*' || h.startsWith('*.');
+/** 0 = exact name, 1 = `*.suffix`, 2 = catch-all `*`. */
+export const hostTier = (h: string): 0 | 1 | 2 => (h === '*' ? 2 : h.startsWith('*.') ? 1 : 0);
+/** Case-insensitive; `*.x` matches exactly one extra label (`x` itself and `a.b.x` do not). */
+export function matchHostPattern(pattern: string, host: string): boolean {
+  const p = pattern.toLowerCase();
+  const h = host.toLowerCase();
+  if (p === '*') return true;
+  if (!p.startsWith('*.')) return p === h;
+  const suffix = p.slice(1); // ".x"
+  return h.length > suffix.length && h.endsWith(suffix) && !h.slice(0, -suffix.length).includes('.');
+}
 const bad = (i: number, key: string, reason: string) => new ConfigError(`config.yml: routes[${i}].${key}: ${reason}`);
 /**
  * Context checks on the parsed routes: hosts must be served domains, no route may sit under the
@@ -22,7 +35,7 @@ const bad = (i: number, key: string, reason: string) => new ConfigError(`config.
 export function validateRoutes(routes: SiteRoute[], ctx: RouteContext): SiteRoute[] {
   const domains = ctx.domains.map((d) => d.toLowerCase());
   routes.forEach((r, i) => {
-    if (r.host !== undefined && !domains.includes(r.host)) throw bad(i, 'host', 'is not one of the served domains (DOMAINS)');
+    if (r.host !== undefined && !isWildcardHost(r.host) && !domains.includes(r.host)) throw bad(i, 'host', 'is not one of the served domains (DOMAINS)');
     if (r.path !== '') {
       try {
         splitSafeSegments(r.path);
@@ -56,14 +69,23 @@ export function setSiteRoutes(routes: SiteRoute[]): void {
 export function getSiteRoutes(): SiteRoute[] {
   return active;
 }
-/** First route whose host and path prefix (at a segment boundary) match. `pathname` has no leading slash. */
+const pathMatches = (r: SiteRoute, pathname: string): boolean =>
+  r.path === '' || pathname === r.path || pathname.startsWith(`${r.path}/`);
+/** First route whose host and path prefix (at a segment boundary) match. `pathname` has no leading slash. Wildcard routes are ignored (see matchWildcardRoute). */
 export function matchSiteRoute(routes: SiteRoute[], hostname: string, pathname: string): SiteRoute | undefined {
   const host = hostname.toLowerCase();
   return routes.find(
     (r) =>
-      (r.host === undefined || r.host === host) &&
-      (r.path === '' || pathname === r.path || pathname.startsWith(`${r.path}/`))
+      (r.host === undefined || (!isWildcardHost(r.host) && r.host === host)) && pathMatches(r, pathname)
   );
+}
+/** For hosts not in server.domains: first matching `*.x` route, else first matching `*` route. */
+export function matchWildcardRoute(routes: SiteRoute[], hostname: string, pathname: string): SiteRoute | undefined {
+  for (const tier of [1, 2]) {
+    const hit = routes.find((r) => r.host !== undefined && hostTier(r.host) === tier && matchHostPattern(r.host, hostname) && pathMatches(r, pathname));
+    if (hit) return hit;
+  }
+  return undefined;
 }
 /**
  * Path handed to the static/dynamic handlers. Without `root` it is unchanged; with `root` the route

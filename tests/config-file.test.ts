@@ -206,3 +206,16 @@ test('validateRoutes with adminPath null reserves nothing', () => {
   assert.throws(() => validateRoutes(fc.routes, { ...ctx, adminPath: 'admin' }), /admin path/);
   assert.equal(validateRoutes(fc.routes, { ...ctx, adminPath: null }).length, 1);
 });
+
+test('wildcard hosts: accepted syntax is exempt from the served-domain check', () => {
+  for (const h of ['*', '*.example.org', '*.Sub.Example.org', '*.localhost']) {
+    const r = validateRoutes(parseConfigFile(`routes:\n  - host: "${h}"\n`).routes, ctx);
+    assert.equal(r[0].host, h.toLowerCase());
+  }
+});
+test('wildcard hosts: bad patterns are rejected', () => {
+  for (const h of ['**', 'a.*', '*.*.x', '*.', '*.127.0.0.1', '*.example.org:1965', '*x.y', '*.a..b', '*.-a.org', '*.[::1]']) {
+    assert.match(err(`routes:\n  - host: "${h}"\n`), /routes\[0\]\.host: not a valid host name/, h);
+  }
+  assert.match(err('routes:\n  - host: nolisted.org\n'), /not one of the served domains/);
+});
