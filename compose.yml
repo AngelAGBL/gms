@@ -28,6 +28,10 @@ services:
       # PROXY: "true"  # Habilitado para probar con Node.js
                       # Flow: TCP → PROXY header → TLS → Gemini request
                       # Client certificates (mTLS) are fully supported
+      # TLS_RELOAD_INTERVAL_MS: "10000"  # certificate reload polling (0 disables)
+      # To reload a replaced certificate, mount a directory instead of single files:
+      # TLS_KEY: /app/certs/server.key
+      # TLS_CERT: /app/certs/server.crt   (and use "- ./certs:/app/certs:ro,z" below)
     volumes:
       - ./public:/app/public:z
       - ./server.crt:/app/server.crt:z

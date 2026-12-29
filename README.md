@@ -74,7 +74,7 @@ bun run dev
 │   │   ├── logger.ts      # Logging setup
 │   │   └── server.ts      # Server/env configuration
 │   ├── protocol/          # Transport layer
-│   │   ├── tls.ts         # TLS options
+│   │   ├── tls.ts         # TLS options and certificate reload
 │   │   ├── proxy.ts       # PROXY protocol v1/v2 parsing
 │   │   └── connection.ts  # TLS socket + PROXY connection handling
 │   ├── handlers/          # Request handling
@@ -177,7 +177,26 @@ Current date: {{date}}
 - `LOGS_LIVE_MAX_CLIENTS` - Maximum simultaneous live log viewers (default: `3`, max `10`; additionally 1 per client address)
 - `LOGS_LIVE_MAX_MS` - Maximum duration of a live log stream before it is closed cleanly (default: `600000`, max `3600000`)
 
+- `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `server.key` / `server.crt`)
+- `TLS_RELOAD_INTERVAL_MS` - How often the key and certificate files are checked for changes (default: `10000`, min `100`, max `3600000`; `0` disables reloading)
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
+
+### TLS certificate reload
+When the files named by `TLS_KEY` / `TLS_CERT` change, the server loads the new pair without a restart. Connections already open keep working with the certificate they negotiated; new connections get the new one. It works in normal mode (the server's secure context is replaced) and with `PROXY=true` (each connection is built from the current options). Look for `TLS certificate reloaded (expires ..., SHA-256 ...)` in the log; only the public certificate's expiry date and fingerprint are logged, never the key.
+
+- **Detection**: every `TLS_RELOAD_INTERVAL_MS` the server reads both files and compares a SHA-256 digest of their contents. `fs.watch` was not used: it fails on single-file bind mounts and after atomic replacement by `rename` (which is how most tools and `certbot`-style hooks replace files). Reading the paths each time handles in-place edits, rename replacement and symlink swaps. `TLS_RELOAD_INTERVAL_MS=0` turns it off.
+- **Validation**: before use, the certificate must parse as X.509, the key must parse (unencrypted) and match the certificate, and Node must accept the pair. Otherwise the previous certificate stays in use and one warning (`TLS certificate change ignored, keeping the previous one: <reason>`) is logged per distinct bad state. The reason never includes key contents.
+- **Key and certificate updated at different times**: a changed pair that does not validate is retried 3 times, 1 s apart, without warning, and only then reported. Fixing the second file later is detected as a new change and applied.
+- **Startup**: the first load behaves as before: if the files are missing or invalid the server does not start. File permissions are never modified; keep `server.key` readable only by the server user.
+- **Containers**: a bind mount of a single file (`./server.crt:/app/server.crt`) pins the inode seen in the container. Editing the file in place is seen, but replacing it by rename on the host (new inode) is not. Mount the directory that holds the files instead and point `TLS_KEY` / `TLS_CERT` into it:
+  ```yaml
+  environment:
+    TLS_KEY: /app/certs/server.key
+    TLS_CERT: /app/certs/server.crt
+  volumes:
+    - ./certs:/app/certs:ro,z
+  ```
+  When using podman/docker, replace the files in the host directory (for example `mv new.crt certs/server.crt`).
 
 ### PROXY Protocol Mode
 
@@ -275,7 +294,7 @@ A client certificate fingerprint: `openssl x509 -in client.crt -noout -fingerpri
 
 ## Admin panel (/admin)
 A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and links). The UI follows `LANGUAGE` (Spanish if it starts with `es`, English otherwise).
-- Access is by client certificate only: its SHA-256 fingerprint must be in `ADMIN_CERT_FINGERPRINTS` or stored as an administrator (see Users). There is no login, no token prompt, no session and no id in any URL. Open `gemini://host/admin`.
+- Access is by client certificate only: its SHA-256 fingerprint must be in `ADMIN_CERT_FINGERPRINTS` or stored as an administrator (see Users). There is no login, no token prompt, no session and no session id in any URL (a few action links carry the target of that action, such as a file path, a stored-administrator id or a rejected certificate's fingerprint prefix; none of them grants access). Open `gemini://host/admin`.
 - Without a certificate `/admin` answers `60`; with a certificate that is not an administrator, `61`. Many clients create a certificate on their own after a `60` and retry, so the second answer you see is `61`, not a prompt. Without valid fingerprints in `ADMIN_CERT_FINGERPRINTS` `/admin` is disabled (`50`, "set ADMIN_CERT_FINGERPRINTS"); `ADMIN_TOKEN` alone does not enable it.
 - `ADMIN_TOKEN` applies to plain Titan only. Titan keeps both methods (token or authorized fingerprint) and the failed-token rate limit (5 wrong tokens in 60 s from one address answer `44`).
 - Upgrading from the token-login version: that version stored sessions in the MongoDB collection `admin_sessions`. Nothing uses it any more; remove it with `db.admin_sessions.drop()` if it exists.
@@ -297,7 +316,7 @@ Administrators besides the ones in `ADMIN_CERT_FINGERPRINTS` live in the MongoDB
 - Add: prompt `<fingerprint> [label]` (colons accepted). Duplicates and invalid fingerprints are refused. Remove: type the label to confirm. You cannot remove the certificate you are using (a root admin can).
 - Stored administrators only work while `ADMIN_CERT_FINGERPRINTS` has at least one valid fingerprint, so the system can never end up with zero administrators.
 - All administrators are equal; there are no roles.
-- Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 8 hex characters only, with an "approve" link that asks for `<8 hex> <label>`. Approval is never automatic. Caveat: anyone can make a certificate appear in that list, so approve only after checking the 8-character prefix with the owner by another channel.
+- Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 16 hex characters (64 bits) only, with an "approve" link that asks you to type `<16 hex> <label>`. Approval is never automatic, the typed prefix must equal the listed one, a prefix that matches no entry or more than one entry is refused, and shorter prefixes are not accepted. Neither the full fingerprint nor the prefix is written to the logs: the `/admin/do/uapprove/<prefix>`, `udel/<id>` and `cdel/<id>` segments are logged as `[redacted]` (the add/remove audit lines carry labels only). Caveat: anyone can make a certificate appear in that list, so approve only after checking the prefix with the owner by another channel. (Previously 8 hex / 32 bits; 16 hex was chosen over typing the full 64 because it keeps the prompt short while making a crafted prefix collision infeasible.)
 - The list is cached for `ADMINS_CACHE_TTL_MS`. If MongoDB fails or times out (1.5 s), stored administrators are rejected (`61`) until it recovers; `ADMIN_CERT_FINGERPRINTS` administrators keep working. Adding or removing administrators answers `40` while MongoDB is down.
 
 ### Logs (`/admin/logs/`)

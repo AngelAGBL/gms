@@ -30,6 +30,11 @@ export function parsePositiveInt(raw: string | undefined, fallback: number, max 
   return Math.min(n, max);
 }
 
+/** TLS_RELOAD_INTERVAL_MS: "0" disables; otherwise 100..3600000 ms (default 10000). */
+export function parseReloadInterval(raw: string | undefined): number {
+  if (raw !== undefined && raw.trim() === '0') return 0;
+  return Math.max(100, parsePositiveInt(raw, 10_000, 3_600_000));
+}
 const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
 const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
@@ -67,5 +72,7 @@ export const config = {
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',
+    /** How often the key/cert files are checked for changes (ms). 0 disables reloading. */
+    reloadIntervalMs: parseReloadInterval(process.env.TLS_RELOAD_INTERVAL_MS),
   },
 };

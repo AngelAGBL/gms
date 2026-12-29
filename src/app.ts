@@ -3,7 +3,7 @@ import net from 'net';
 import logger from './config/logger.ts';
 import { config } from './config/server.ts';
 import { database } from './config/database.ts';
-import { TLS_OPTIONS } from './protocol/tls.ts';
+import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
 import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
 import { registerUserHelpers } from './templates/handlebars.ts';
 import { sweepTempFiles } from './services/files.ts';
@@ -27,11 +27,27 @@ if (config.proxyEnabled && typeof Bun !== 'undefined') {
 // otherwise we terminate TLS directly.
 const server = config.proxyEnabled
   ? net.createServer(handleConnectionWithProxy)
-  : tls.createServer(TLS_OPTIONS, (socket) =>
+  : tls.createServer(getTlsOptions(), (socket) =>
       handleTLSSocket(socket, socket.remoteAddress || 'unknown')
     );
 
 server.listen(config.port);
+// Reload the certificate when the files change. Normal mode swaps the server's secure context (new
+// handshakes only; open connections keep theirs). PROXY mode builds each TLSSocket from
+// getTlsOptions(), which the reloader updates, so nothing needs to be applied to the net server.
+const tlsReloader = startTlsReloader({
+  keyPath: config.tls.keyPath,
+  certPath: config.tls.certPath,
+  intervalMs: config.tls.reloadIntervalMs,
+  apply: (options) => {
+    if (server instanceof tls.Server) server.setSecureContext(options);
+  },
+});
+logger.info(
+  config.tls.reloadIntervalMs > 0
+    ? `TLS certificate reload: checking every ${config.tls.reloadIntervalMs} ms`
+    : 'TLS certificate reload: disabled (TLS_RELOAD_INTERVAL_MS=0)'
+);
 const swept = await sweepTempFiles();
 if (swept > 0) logger.info(`Removed ${swept} orphaned Titan temp file(s)`);
 logger.info(
@@ -65,6 +81,7 @@ if (!config.adminPanelEnabled) {
 const shutdown = async (signal: string) => {
   logger.info(`${signal} received, shutting down gracefully...`);
 
+  tlsReloader.stop();
   server.close(() => logger.info('Server closed'));
 
   try {

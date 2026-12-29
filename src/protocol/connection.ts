@@ -5,7 +5,7 @@ import { handleRequest } from '../handlers/request.ts';
 import { handleTitan } from '../handlers/titan.ts';
 import { validateRequestBuffer } from '../utils/validation.ts';
 import { parseProxyV1Header, parseProxyV2Header } from './proxy.ts';
-import { TLS_OPTIONS } from './tls.ts';
+import { getTlsOptions } from './tls.ts';
 import {
   MAX_PROXY_V1_SIZE,
   MAX_PROXY_V2_SIZE,
@@ -236,7 +236,7 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
 
     const tlsSocket = new tls.TLSSocket(rawSocket, {
       isServer: true,
-      ...TLS_OPTIONS,
+      ...getTlsOptions(),
     });
 
     // Nudge TLS to consume the buffered handshake bytes.
