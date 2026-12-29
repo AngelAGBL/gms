@@ -45,7 +45,9 @@ export async function handleRequest(
     // The admin panel takes priority over any public/admin content. Its queries can
     // hold typed input (file contents), so only the path is logged.
     if (pathname === 'admin' || pathname.startsWith('admin/')) {
-      logger.info(`Admin request: /${pathname} from ${clientAddress}`);
+      // The log viewer is not logged at info (viewing logs must not create log lines).
+      const quiet = pathname === 'admin/logs' || pathname.startsWith('admin/logs/');
+      (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${pathname} from ${clientAddress}`);
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
       return;
     }

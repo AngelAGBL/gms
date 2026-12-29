@@ -61,6 +61,9 @@ export const config = {
   titanTimeoutMs: parsePositiveInt(process.env.TITAN_TIMEOUT_MS, TITAN_DEFAULT_TIMEOUT_MS),
   /** How long the stored-admin list is cached (revocation delay). */
   adminsCacheTtlMs: parsePositiveInt(process.env.ADMINS_CACHE_TTL_MS, 5000, 60000),
+  /** Live log stream limits: concurrent viewers (total) and maximum stream duration. */
+  logsLiveMaxClients: parsePositiveInt(process.env.LOGS_LIVE_MAX_CLIENTS, 3, 10),
+  logsLiveMaxMs: parsePositiveInt(process.env.LOGS_LIVE_MAX_MS, 600_000, 3_600_000),
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

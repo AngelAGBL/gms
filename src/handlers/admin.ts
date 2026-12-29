@@ -33,6 +33,7 @@ import {
   removeAdmin,
 } from '../services/admins.ts';
 import { safeEqual } from '../services/auth.ts';
+import { handleLogs } from './logs.ts';
 import { countComments, deleteCommentById, listAllComments } from '../services/comments.ts';
 
 const VIEW_LIMIT = 64 * 1024;
@@ -225,6 +226,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/files/ 📁 ${t('files')}`,
     `=> ${c.base}/comments 💬 ${t('comments')}`,
     `=> ${c.base}/users 👤 ${t('users')}`,
+    `=> ${c.base}/logs/ 📜 ${t('logs')}`,
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
@@ -245,6 +247,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/comments 💬 ${t('comments')}`,
         ...sec('sec_users'),
         `=> ${c.base}/users 👤 ${t('users')}`,
+        ...sec('sec_logs'),
+        `=> ${c.base}/logs/ 📜 ${t('logs')}`,
         ...sec('sec_state'),
         `=> ${c.base}/status 📊 ${t('status')}`,
         `=> ${c.base}/log 🕘 ${t('log')}`,
@@ -261,6 +265,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return commentsPage(c, tail[0], input);
     case 'users':
       return usersPage(c, input);
+    case 'logs':
+      return handleLogs(logsCtx(c), tail, input);
     case 'status':
       return statusPage(c);
     case 'log':
@@ -270,6 +276,20 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
     default:
       return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
   }
+}
+
+function logsCtx(c: Ctx) {
+  return {
+    socket: c.socket,
+    base: c.base,
+    address: c.address,
+    fingerprint: c.fingerprint,
+    send: (status: number, meta: string) => send(c.socket, status, meta),
+    page: (lines: string[]) => page(c.socket, lines),
+    head: (title: string) => head(c, title),
+    sec,
+    navLinks: () => navLinks(c),
+  };
 }
 
 async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {

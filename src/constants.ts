@@ -52,3 +52,7 @@ export const ADMIN_MAX_FAILS = 5;
 export const ADMIN_FAIL_WINDOW_MS = 60_000;
 /** Prefix of in-flight temporary upload files (hidden from listing/serving). */
 export const TMP_PREFIX = '.tmp-titan-';
+
+/** Server logs: in-memory ring size and MongoDB retention (TTL index). */
+export const LOGS_RING_SIZE = 2000;
+export const LOGS_RETENTION_DAYS = 7;

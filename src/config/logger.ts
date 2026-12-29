@@ -1,5 +1,6 @@
 import pino from 'pino';
 import { config } from './server.ts';
+import { logSink } from '../services/logs.ts';
 
 /** Builds a timestamp formatter, falling back to UTC on an invalid timezone. */
 function createTimeFormatter(timeZone: string): Intl.DateTimeFormat {
@@ -22,8 +23,12 @@ function createTimeFormatter(timeZone: string): Intl.DateTimeFormat {
 
 const timeFormatter = createTimeFormatter(config.logTimezone);
 
-export default pino({
-  level: 'info',
-  base: false,
-  timestamp: () => `,"time":"${timeFormatter.format(new Date())} ${config.logTimezone}"`,
-});
+// stdout stays as before; the sink keeps a redacted copy for /admin/logs.
+export default pino(
+  {
+    level: 'info',
+    base: false,
+    timestamp: () => `,"time":"${timeFormatter.format(new Date())} ${config.logTimezone}"`,
+  },
+  pino.multistream([{ stream: process.stdout }, { stream: logSink }])
+);

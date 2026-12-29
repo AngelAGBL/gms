@@ -1,5 +1,6 @@
 import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
 import logger from './logger.ts';
+import { LOGS_RETENTION_DAYS } from '../constants.ts';
 
 export interface Comment {
   username: string;
@@ -18,11 +19,21 @@ export interface AdminDoc {
   createdBy: string;
 }
 
+/** One persisted log line (already redacted at ingest). `level` is the pino number. */
+export interface LogDoc {
+  _id?: ObjectId;
+  ts: Date;
+  time: string;
+  level: number;
+  msg: string;
+}
+
 class Database {
   private client: MongoClient | null = null;
   private db: Db | null = null;
   private commentsCollection: Collection<Comment> | null = null;
   private adminsCollection: Collection<AdminDoc> | null = null;
+  private logsCollection: Collection<LogDoc> | null = null;
 
   async connect(): Promise<void> {
     const mongoUrl = process.env.MONGO_URL || 'mongodb://mongo:27017';
@@ -39,6 +50,9 @@ class Database {
       this.adminsCollection = this.db.collection<AdminDoc>('admins');
       await this.adminsCollection.createIndex({ fingerprint: 1 }, { unique: true });
       
+      this.logsCollection = this.db.collection<LogDoc>('logs');
+      await this.logsCollection.createIndex({ ts: 1 }, { expireAfterSeconds: LOGS_RETENTION_DAYS * 86400 });
+      await this.logsCollection.createIndex({ level: 1, ts: -1 });
       logger.info(`✓ Connected to MongoDB: ${dbName}`);
     } catch (error) {
       logger.error(`Failed to connect to MongoDB: ${error}`);
@@ -53,6 +67,7 @@ class Database {
       this.db = null;
       this.commentsCollection = null;
       this.adminsCollection = null;
+      this.logsCollection = null;
       logger.info('Disconnected from MongoDB');
     }
   }
@@ -71,6 +86,12 @@ class Database {
     return this.adminsCollection;
   }
 
+  getLogsCollection(): Collection<LogDoc> {
+    if (!this.logsCollection) {
+      throw new Error('Database not connected');
+    }
+    return this.logsCollection;
+  }
   isConnected(): boolean {
     return this.client !== null && this.db !== null;
   }
