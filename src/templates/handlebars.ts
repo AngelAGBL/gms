@@ -3,7 +3,16 @@ import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
 import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
-import { statTimes, listDir, toRel, type Io } from './render.ts';
+import {
+  statTimes,
+  listDir,
+  toRel,
+  loadFragment,
+  compileCached,
+  MAX_INCLUDE_DEPTH,
+  MAX_INCLUDES,
+  type Io,
+} from './render.ts';
 import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
 
 
@@ -83,6 +92,40 @@ export function registerHandlebarsHelpers(): void {
       lines.push(`=> ${url} ${sanitizeLabel(decodeSegment(segment)) || segment}`);
     });
     return new Handlebars.SafeString(lines.join('\n'));
+  });
+
+  /**
+   * Includes a shared gemtext fragment (`.gmi`/`.hbs` under public/), rendered
+   * with the current context plus the hash arguments.
+   * Usage: {{{include "header.gmi"}}} or {{{include "box.gmi" title="Hi"}}}
+   * Limits: depth MAX_INCLUDE_DEPTH, MAX_INCLUDES per render, 64 KiB per file.
+   */
+  Handlebars.registerHelper('include', function (this: any, file: unknown, options: any) {
+    const io: Io | undefined = options?.data?.io;
+    if (!io || typeof file !== 'string') return '';
+    const depth: number = options.data.depth ?? 0;
+    const counter: { count: number } | undefined = options.data.includes;
+    if (depth >= MAX_INCLUDE_DEPTH || !counter || counter.count >= MAX_INCLUDES) {
+      logger.warn(`include skipped (depth or count limit): ${file.slice(0, 200)}`);
+      return '';
+    }
+    const rel = toRel(file);
+    const src = io.get(`frag:${rel}`, () => loadFragment(rel));
+    if (src === undefined) return '';
+    if (src === null) {
+      logger.warn(`include failed: ${file.slice(0, 200)}`);
+      return '';
+    }
+    counter.count++;
+    try {
+      const fn = compileCached(`include:${rel}`, src);
+      const ctx = { ...(this && typeof this === 'object' ? this : {}), ...options.hash };
+      const frame = { ...options.data, depth: depth + 1 };
+      return new Handlebars.SafeString(fn(ctx, { data: frame }));
+    } catch (error) {
+      logger.warn(`include failed: ${file.slice(0, 200)}`);
+      return '';
+    }
   });
 
   /**

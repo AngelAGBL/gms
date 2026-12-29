@@ -32,6 +32,8 @@ export const MAX_PASSES = MAX_INCLUDE_DEPTH + 2;
 export const MAX_IO_OPS = 64;
 export const MAX_DIR_ENTRIES = 1000;
 export const TEMPLATE_CACHE_MAX = 256;
+export const MAX_INCLUDES = 32;
+export const MAX_INCLUDE_BYTES = 64 * 1024;
 
 export interface FileTimes {
   mtime: Date;
@@ -123,8 +125,35 @@ export async function listDir(rel: string): Promise<DirEntry[] | null> {
   }
 }
 
+/** Reads a `.gmi`/`.hbs` fragment (at most MAX_INCLUDE_BYTES, utf-8) under public/, or null. */
+export async function loadFragment(rel: string): Promise<string | null> {
+  try {
+    const clean = toRel(rel);
+    if (!/\.(gmi|hbs)$/.test(clean)) return null;
+    const { full } = await resolveSafePath(clean, { mustExist: true });
+    const st = await fs.lstat(full);
+    if (!st.isFile() || st.size > MAX_INCLUDE_BYTES) return null;
+    return await fs.readFile(full, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
 /** Compiled templates keyed by `cacheKey`; reused only while the source is unchanged. */
 const templateCache = new Map<string, { src: string; fn: HandlebarsTemplateDelegate }>();
+
+/** Compiles `src` through the shared cache (the key is reused only while `src` is unchanged). */
+export function compileCached(cacheKey: string, src: string): HandlebarsTemplateDelegate {
+  const hit = templateCache.get(cacheKey);
+  if (hit?.src === src) return hit.fn;
+  const fn = Handlebars.compile(src);
+  if (templateCache.size >= TEMPLATE_CACHE_MAX) templateCache.clear();
+  templateCache.set(cacheKey, { src, fn });
+  return fn;
+}
+
+/** Handlebars data frame for one pass: `includes` is the per-pass include counter. */
+const makeFrame = (data: Record<string, unknown>, io: Io) => ({ root: data, io, depth: 0, includes: { count: 0 } });
 
 /**
  * Renders `src` with `data`, resolving helper I/O across up to MAX_PASSES passes.
@@ -141,10 +170,10 @@ export async function renderTemplate(
   if (!entry || !cached) entry = { src, fn: Handlebars.compile(src) };
   let out = '';
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    out = entry.fn(data, { data: { root: data, io, depth: 0 } });
+    out = entry.fn(data, { data: makeFrame(data, io) });
     if (!io.hasPending()) break;
     await io.settle();
-    if (pass === MAX_PASSES - 1) out = entry.fn(data, { data: { root: data, io, depth: 0 } });
+    if (pass === MAX_PASSES - 1) out = entry.fn(data, { data: makeFrame(data, io) });
   }
   // Handlebars compiles lazily: only cache a template once a render succeeded.
   if (!cached) {

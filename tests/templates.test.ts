@@ -183,3 +183,51 @@ test('breadcrumbs', async () => {
   assert.equal(await crumbs('/blog/x.gmi', ' "start"'), '=> / start\n=> /blog/ blog\n=> /blog/x.gmi x.gmi');
   assert.equal(await crumbs('/a%0Ab/x', ' "s\nt"'), '=> / s t\n=> /a%0Ab/ a b\n=> /a%0Ab/x x');
 });
+// include and feed
+const big = (n: number) => 'x'.repeat(n);
+fs.mkdirSync(path.join(pub, 'inc'), { recursive: true });
+w('inc/header.gmi', 'H:{{title}}:{{path}}');
+w('inc/box.hbs', '[{{title}}]');
+w('inc/nest1.gmi', 'N1({{{include "inc/nest2.gmi"}}})');
+w('inc/nest2.gmi', 'N2({{{include "/inc/header.gmi"}}})');
+w('inc/self.gmi', 'S{{{include "inc/self.gmi"}}}');
+w('inc/twice.gmi', 'T{{{include "inc/twice.gmi"}}}{{{include "inc/twice.gmi"}}}');
+w('inc/list.gmi', '{{{listGmiFiles "posts"}}}');
+w('inc/big.gmi', big(64 * 1024 + 1));
+w('inc/ok64.gmi', big(64 * 1024));
+w('inc/+secret.gmi', 'secret');
+w('inc/.styles.ts', 'secret');
+w('inc/data.txt', 'text');
+w('inc/.tmp-titan-1', 'tmp');
+fs.symlinkSync(path.join(outside, 'secret.gmi'), path.join(pub, 'inc', 'link.gmi'));
+const inc = (file: string, ctx: Record<string, unknown> = {}) => tpl(`{{{include "${file}"}}}`, ctx);
+test('include renders a fragment with the page context and hash args', async () => {
+  assert.equal(await inc('inc/header.gmi', { title: 'T', path: '/p' }), 'H:T:/p');
+  assert.equal(await inc('/inc/header.gmi', { title: 'T' }), 'H:T:');
+  assert.equal(await tpl('{{{include "inc/header.gmi" title="Hi"}}}', { title: 'T', path: '/p' }), 'H:Hi:/p');
+  assert.equal(await tpl('{{{include "inc/box.hbs" title="Hi"}}}'), '[Hi]');
+});
+test('include output is not HTML-escaped and nests', async () => {
+  assert.equal(await tpl('{{{include "inc/box.hbs" title="a&b"}}}'), '[a&amp;b]');
+  assert.equal(await inc('inc/nest1.gmi', { title: 'T' }), 'N1(N2(H:T:))');
+});
+test('a self-including fragment terminates', async () => {
+  assert.equal(await inc('inc/self.gmi'), 'SSSS');
+  const out = await inc('inc/twice.gmi');
+  assert.ok(out.length > 0 && out.length < 200);
+});
+test('include refuses traversal, reserved, symlink, bad extension, missing and oversized files', async () => {
+  for (const f of ['../outside/secret.gmi', 'inc/../../outside/secret.gmi', '/etc/passwd', 'inc/+secret.gmi', 'inc/.styles.ts', 'inc/.tmp-titan-1', 'inc/link.gmi', 'linkdir/secret.gmi', 'inc/data.txt', 'inc/nope.gmi', 'inc/big.gmi'])
+    assert.equal(await inc(f), '', f);
+  assert.equal((await inc('inc/ok64.gmi')).length, 64 * 1024);
+});
+test('include resolves nested I/O helpers across passes', async () => {
+  const out = await inc('inc/list.gmi');
+  assert.deepEqual(out.split('\n').map((l) => l.split(' ')[2]).sort(), ['a', 'b']);
+});
+test('edits to an included fragment show on the next render', async () => {
+  w('inc/edit.gmi', 'one');
+  assert.equal(await inc('inc/edit.gmi'), 'one');
+  w('inc/edit.gmi', 'two');
+  assert.equal(await inc('inc/edit.gmi'), 'two');
+});

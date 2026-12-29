@@ -38,6 +38,9 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     w('docs/+[...rest].ts', 'export default (ctx: any) => `rest=${ctx.params.rest}`;');
     w('ctx.gmi', '{{path}}|{{query}}|{{host}}|{{#if client}}cn={{client.cn}} fp={{client.fingerprint}}{{else}}anon{{/if}}');
     w('blog/post.gmi', '{{{breadcrumbs}}}');
+    w('_header.gmi', '# {{host}} header');
+    w('_footer.gmi', 'footer {{year}}');
+    w('inc.gmi', '{{{include "_header.gmi"}}}\nbody\n{{{include "/_footer.gmi"}}}\n{{{include "../x.gmi"}}}{{{include "+hello.js"}}}');
     w('+hello.js', 'export default () => "hello one";');
   });
   after(async () => {
@@ -87,6 +90,11 @@ describe('public serving: static files, templates and dynamic routes', { skip },
   });
   test('breadcrumbs render the request path', async () => {
     assert.equal((await get('/blog/post.gmi')).body, '=> / home\n=> /blog/ blog\n=> /blog/post.gmi post.gmi');
+  });
+  test('include renders shared fragments and refuses forbidden ones', async () => {
+    const r = await get('/inc.gmi');
+    assert.equal(r.status, 20);
+    assert.equal(r.body, `# localhost header\nbody\nfooter ${year}\n`);
   });
   test('dynamic routes', async () => {
     assert.equal((await get('/users/42/')).body, 'id=42');
