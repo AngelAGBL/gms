@@ -218,6 +218,7 @@ test('admin: section parses, defaults to {} and rejects bad values', () => {
     ['admin:\n  path: 5', /config\.yml: admin\.path: /],
     ['admin:\n  path: ' + JSON.stringify('a'.repeat(65)), /config\.yml: admin\.path: /],
     ['admin:\n  enabled: "no"', /config\.yml: admin\.enabled: must be true or false/],
+    ['admin:\n  mongodb: "yes"', /config\.yml: admin\.mongodb: must be true or false/],
   ];
   for (const [t, re] of bad) assert.throws(() => parseConfigFile(t), (e: unknown) => e instanceof ConfigError && re.test(e.message), t);
 });
@@ -292,4 +293,10 @@ test('pass-through context checks', () => {
   assert.match(err('routes:\n  - host: ext.test\n    type: static\n'), /not one of the served domains/);
   // allowed: exact external host, wildcard, catch-all, next to terminating routes
   validateRoutes(parseConfigFile(`${PT}    host: ext.test\n  - host: "*.pt.test"\n    type: proxy\n    upstream: gemini://up.example\n    tls_mode: passthrough\n  - host: "*"\n    type: proxy\n    upstream: gemini://up.example\n    tls_mode: passthrough\n  - host: other.org\n    type: static\n`).routes, ctx);
+});
+
+test('admin.mongodb is parsed as a boolean', () => {
+  assert.equal(parseConfigFile('admin:\n  mongodb: true\n', 'config.yml').admin.mongodb, true);
+  assert.equal(parseConfigFile('admin:\n  mongodb: false\n', 'config.yml').admin.mongodb, false);
+  assert.equal(parseConfigFile('admin: {}\n', 'config.yml').admin.mongodb, undefined);
 });

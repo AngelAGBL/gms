@@ -13,12 +13,13 @@ export function buildMongoUrl(env: Record<string, string | undefined> = process.
 }
 
 /**
- * MongoDB is optional. `MONGO_ENABLED=true|false` decides; when unset it is enabled only if
- * `MONGO_URL` or `MONGO_HOST` is set, so a plain start needs no database.
+ * MongoDB is optional. Precedence: `MONGO_ENABLED=true|false`, then `admin.mongodb` from the config
+ * file, then enabled only if `MONGO_URL` or `MONGO_HOST` is set, so a plain start needs no database.
  */
-export function mongoEnabled(env: Record<string, string | undefined> = process.env): boolean {
+export function mongoEnabled(env: Record<string, string | undefined> = process.env, file?: boolean): boolean {
   const v = env.MONGO_ENABLED?.trim().toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;
+  if (file !== undefined) return file;
   return Boolean(env.MONGO_URL || env.MONGO_HOST);
 }

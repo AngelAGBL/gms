@@ -29,3 +29,10 @@ test('mongoEnabled: off by default, on with MONGO_HOST/MONGO_URL or MONGO_ENABLE
   assert.equal(mongoEnabled({ MONGO_ENABLED: 'false', MONGO_HOST: 'db' }), false);
   assert.equal(mongoEnabled({ MONGO_USER: 'u' }), false);
 });
+
+test('mongoEnabled: config file value sits between MONGO_ENABLED and the implicit rule', () => {
+  assert.equal(mongoEnabled({}, true), true);
+  assert.equal(mongoEnabled({ MONGO_HOST: 'db' }, false), false);
+  assert.equal(mongoEnabled({ MONGO_ENABLED: 'false' }, true), false);
+  assert.equal(mongoEnabled({ MONGO_ENABLED: 'true' }, false), true);
+});

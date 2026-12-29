@@ -191,6 +191,8 @@ export const config = {
   configFile: { path: configFilePath, explicit: configFileExplicit, loaded: loadedFile !== null },
   /** `routes:` of the config file as parsed; validated by validateRoutes at startup. */
   fileRoutes: loadedFile?.config.routes ?? [],
+  /** `admin.mongodb` from the config file (env MONGO_ENABLED wins). */
+  fileMongo: loadedFile?.config.admin.mongodb,
   /** PROXY_TRUSTED_SOURCES: only these socket addresses may send a PROXY header (null = any). */
   proxyTrustedSources: proxyTrusted.valid > 0 || proxyTrusted.invalid > 0 ? proxyTrusted : null,
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */

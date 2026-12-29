@@ -31,7 +31,7 @@ services:
       MONGO_HOST: mongo:27017
       MONGO_USER: ${MONGO_USER:-}
       MONGO_PASS: ${MONGO_PASS:-}
-      MONGO_DB: ${MONGO_DB:-gemini_comments}
+      MONGO_DB: ${MONGO_DB:-gms}
       LOG_TIMEZONE: America/Mexico_City
       # The admin panel (/admin) needs ADMIN_CERT_FINGERPRINTS (client certificate only; ADMIN_TOKEN never opens it).
       # Titan uploads stay disabled until a token or a fingerprint is set.

@@ -249,7 +249,7 @@ Current date: {{date}}
 - `PUBLIC_DIR` - Directory with the site (default: `public`)
 - `CONFIG_FILE` - Path of the YAML configuration file (default: `/etc/gms/config.yml`). A missing file is fine. See [Configuration file](#configuration-file)
 
-- `MONGO_ENABLED` - `true` or `false`. MongoDB is optional: without it the server starts and serves normally, comments are off (`{{{comments}}}` renders empty), only `ADMIN_CERT_FINGERPRINTS` administrators exist, and logs and statistics stay in memory. When unset, MongoDB is enabled only if `MONGO_URL` or `MONGO_HOST` is set; `MONGO_ENABLED=true` alone uses `mongo:27017`. When enabled and unreachable at startup, the server stops
+- `MONGO_ENABLED` - `true` or `false`. MongoDB is optional: without it the server starts and serves normally, comments are off (`{{{comments}}}` renders empty), only `ADMIN_CERT_FINGERPRINTS` administrators exist, and logs and statistics stay in memory. When unset, `admin.mongodb` from the config file decides; without it, MongoDB is enabled only if `MONGO_URL` or `MONGO_HOST` is set; `MONGO_ENABLED=true` alone uses `mongo:27017`. When enabled and unreachable at startup, the server stops
 - `MONGO_URL` - Full MongoDB connection URL. When set, `MONGO_HOST`, `MONGO_USER` and `MONGO_PASS` are ignored
 - `MONGO_HOST` - MongoDB `host[:port]` (default: `mongo:27017`)
 - `MONGO_USER` / `MONGO_PASS` - MongoDB credentials, authenticated against the `admin` database. Without `MONGO_USER` the connection has no authentication. Special characters are percent-encoded for you
@@ -265,6 +265,7 @@ Current date: {{date}}
 - `ADMIN_ENABLED` - `false` removes the admin panel completely (default `true`; any other value stops startup with `ADMIN_ENABLED must be true or false`). With the panel disabled, `/admin` and everything under it (`stats`, `files`, `view`, `import`, `backup`, `logs`) answer exactly like any missing path, the `admin` folder name is free to use in `public/`, and Titan to `/admin/...` is a plain upload. `ADMIN_TOKEN` and `ADMIN_CERT_FINGERPRINTS` still authorize plain Titan uploads, and a startup warning says so when fingerprints are set.
 
 Both settings can also be set in the `admin:` section of the config file (`admin.path`, `admin.enabled`). Precedence is the environment variable, then the file, then the default.
+`admin.mongodb: true|false` in the same section turns MongoDB on or off from the file. `MONGO_ENABLED` wins over it; without either, MongoDB is on only if `MONGO_URL` or `MONGO_HOST` is set. Connection details (`MONGO_HOST`, `MONGO_USER`, `MONGO_PASS`, `MONGO_DB`, `MONGO_URL`) stay in the environment.
 - `ADMIN_TOKEN` - Shared secret (min. 16 characters) for Titan uploads only (`token=`). It never opens `/admin`. Shorter values are ignored. Generate one with `openssl rand -hex 24`
 - `ADMIN_CERT_FINGERPRINTS` - Comma-separated SHA-256 fingerprints of client certificates allowed to use `/admin` (the only way in) and Titan (`AB:CD:...` or plain hex)
 - `TITAN_MAX_SIZE` - Maximum Titan upload body in bytes (default: `10485760`, hard cap 512 MiB)

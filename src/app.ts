@@ -28,7 +28,7 @@ try {
 }
 // MongoDB is optional (comments, stored admins, persisted logs and stats). Without it those
 // features stay off and logs/stats live in memory only.
-if (mongoEnabled()) {
+if (mongoEnabled(process.env, config.fileMongo)) {
   await database.connect();
   attachPersistence(createMongoPersistence(database.getLogsCollection()));
   stats.start();
