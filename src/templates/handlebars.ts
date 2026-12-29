@@ -10,6 +10,14 @@ import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
 const resolvePublicPath = (url: string): string =>
   path.resolve(PUBLIC_ROOT, url.startsWith('/') ? url.slice(1) : url);
 
+/** Stats a path synchronously, returning null on any error (like `existsSync` being false). */
+const statOrNull = (p: string): fs.Stats | null => {
+  try {
+    return fs.statSync(p);
+  } catch {
+    return null;
+  }
+};
 const splitStyles = (styles: string): string[] => styles.split(' ').map((s) => s.trim());
 
 /**
@@ -60,7 +68,8 @@ export function registerHandlebarsHelpers(): void {
         if (!url || !name) continue;
 
         const filePath = resolvePublicPath(url);
-        const time = fs.existsSync(filePath) ? fs.statSync(filePath).mtime : new Date(0);
+        const st = statOrNull(filePath);
+        const time = st ? st.mtime : new Date(0);
         links.push({ url, name, time });
       }
 
@@ -83,9 +92,7 @@ export function registerHandlebarsHelpers(): void {
     function (directory: string, currentFile?: string) {
       try {
         const dirPath = path.resolve(PUBLIC_ROOT, directory);
-        if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) {
-          return '';
-        }
+        if (!statOrNull(dirPath)?.isDirectory()) return '';
 
         const isExcluded = (file: string): boolean => {
           if (file === 'index.gmi') return true;
