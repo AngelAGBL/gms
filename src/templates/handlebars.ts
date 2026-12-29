@@ -8,9 +8,12 @@ import {
   listDir,
   toRel,
   loadFragment,
+  loadFeed,
   compileCached,
   MAX_INCLUDE_DEPTH,
   MAX_INCLUDES,
+  MAX_FEED_LIMIT,
+  DEFAULT_FEED_LIMIT,
   type Io,
 } from './render.ts';
 import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
@@ -126,6 +129,24 @@ export function registerHandlebarsHelpers(): void {
       logger.warn(`include failed: ${file.slice(0, 200)}`);
       return '';
     }
+  });
+
+  /**
+   * Lists the `.gmi` files of a directory as dated links, newest first (mtime).
+   * Usage: {{{feed "blog"}}} or {{{feed "blog" limit=20}}}  (default 50, max 200)
+   * Line format: => /blog/post.gmi 2026-05-12 Title
+   */
+  Handlebars.registerHelper('feed', function (directory: unknown, options: any) {
+    const io: Io | undefined = options?.data?.io;
+    if (!io || typeof directory !== 'string') return '';
+    const requested = Math.floor(Number(options.hash?.limit));
+    const limit = Number.isFinite(requested) && requested >= 1 ? Math.min(requested, MAX_FEED_LIMIT) : DEFAULT_FEED_LIMIT;
+    const dir = toRel(directory);
+    const entries = io.get(`feed:${dir}:${limit}`, () => loadFeed(dir, limit));
+    if (!entries) return '';
+    return new Handlebars.SafeString(
+      entries.map((e) => `=> ${dir ? `/${dir}` : ''}/${e.name} ${e.mtime.toISOString().slice(0, 10)} ${e.title}`).join('\n')
+    );
   });
 
   /**

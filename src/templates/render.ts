@@ -25,7 +25,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import Handlebars from 'handlebars';
 import logger from '../config/logger.ts';
-import { resolveSafePath, isReservedPart } from '../utils/safe-path.ts';
+import { resolveSafePath, isReservedPart, sanitizeLabel } from '../utils/safe-path.ts';
 
 export const MAX_INCLUDE_DEPTH = 4;
 export const MAX_PASSES = MAX_INCLUDE_DEPTH + 2;
@@ -34,6 +34,9 @@ export const MAX_DIR_ENTRIES = 1000;
 export const TEMPLATE_CACHE_MAX = 256;
 export const MAX_INCLUDES = 32;
 export const MAX_INCLUDE_BYTES = 64 * 1024;
+export const MAX_FEED_LIMIT = 200;
+export const DEFAULT_FEED_LIMIT = 50;
+const FEED_TITLE_BYTES = 4096;
 
 export interface FileTimes {
   mtime: Date;
@@ -136,6 +139,45 @@ export async function loadFragment(rel: string): Promise<string | null> {
     return await fs.readFile(full, 'utf-8');
   } catch {
     return null;
+  }
+}
+
+export interface FeedEntry {
+  name: string;
+  mtime: Date;
+  title: string;
+}
+
+/** Newest-first `.gmi` files of a directory (index.gmi excluded) with their titles, or null. */
+export async function loadFeed(rel: string, limit: number): Promise<FeedEntry[] | null> {
+  const dir = toRel(rel);
+  const entries = await listDir(dir);
+  if (!entries) return null;
+  const picked = entries
+    .filter((e) => e.name.endsWith('.gmi') && e.name !== 'index.gmi')
+    .sort((a, b) => b.mtime.getTime() - a.mtime.getTime() || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .slice(0, Math.max(0, Math.min(limit, MAX_FEED_LIMIT)));
+  return Promise.all(
+    picked.map(async (e) => ({ name: e.name, mtime: e.mtime, title: await readTitle(dir ? `${dir}/${e.name}` : e.name, e.name) }))
+  );
+}
+
+/** First `# ` heading within the first 4 KiB of the file, else the filename without `.gmi`. */
+async function readTitle(rel: string, name: string): Promise<string> {
+  const fallback = name.replace(/\.gmi$/, '');
+  try {
+    const { full } = await resolveSafePath(rel, { mustExist: true });
+    const fh = await fs.open(full, 'r');
+    try {
+      const buf = Buffer.alloc(FEED_TITLE_BYTES);
+      const { bytesRead } = await fh.read(buf, 0, FEED_TITLE_BYTES, 0);
+      const m = /^# +(.+)$/m.exec(buf.subarray(0, bytesRead).toString('utf-8'));
+      return (m && sanitizeLabel(m[1])) || fallback;
+    } finally {
+      await fh.close();
+    }
+  } catch {
+    return fallback;
   }
 }
 

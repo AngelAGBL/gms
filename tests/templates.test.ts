@@ -231,3 +231,47 @@ test('edits to an included fragment show on the next render', async () => {
   w('inc/edit.gmi', 'two');
   assert.equal(await inc('inc/edit.gmi'), 'two');
 });
+fs.mkdirSync(path.join(pub, 'blog', 'deep'), { recursive: true });
+const wb = (name: string, data: string, d: string) => {
+  w(`blog/${name}`, data);
+  const t = new Date(d);
+  fs.utimesSync(path.join(pub, 'blog', name), t, t);
+};
+wb('new.gmi', '# Newest post\nbody', '2026-05-12T23:59:59Z');
+wb('old.gmi', 'no heading here', '2025-01-02T00:00:00Z');
+wb('tie-b.gmi', '#nospace\n# B title', '2024-03-04T12:00:00Z');
+wb('tie-a.gmi', '# A title\n# second', '2024-03-04T12:00:00Z');
+wb('index.gmi', '# Index', '2030-01-01T00:00:00Z');
+wb('note.txt', '# no', '2030-01-01T00:00:00Z');
+wb('+hidden.gmi', '# no', '2030-01-01T00:00:00Z');
+wb('.tmp-titan-9', '# no', '2030-01-01T00:00:00Z');
+fs.symlinkSync(path.join(outside, 'secret.gmi'), path.join(pub, 'blog', 'sym.gmi'));
+test('feed lists newest first with UTC date and heading title', async () => {
+  assert.equal(
+    await tpl('{{{feed "blog"}}}'),
+    [
+      '=> /blog/new.gmi 2026-05-12 Newest post',
+      '=> /blog/old.gmi 2025-01-02 old',
+      '=> /blog/tie-a.gmi 2024-03-04 A title',
+      '=> /blog/tie-b.gmi 2024-03-04 B title',
+    ].join('\n')
+  );
+  assert.equal(await tpl('{{{feed "/blog/"}}}'), await tpl('{{{feed "blog"}}}'));
+});
+test('feed honors limit and clamps it', async () => {
+  assert.equal((await tpl('{{{feed "blog" limit=2}}}')).split('\n').length, 2);
+  assert.equal((await tpl('{{{feed "blog" limit=9999}}}')).split('\n').length, 4);
+  assert.equal((await tpl('{{{feed "blog" limit=0}}}')).split('\n').length, 4);
+  assert.equal((await tpl('{{{feed "blog" limit="x"}}}')).split('\n').length, 4);
+});
+test('feed never lists reserved, symlinked, non-gmi files; bad dirs give empty output', async () => {
+  const out = await tpl('{{{feed "blog"}}}');
+  assert.doesNotMatch(out, /index|hidden|tmp-titan|sym|note/);
+  for (const d of ['nope', '../outside', 'linkdir', '/etc', 'blog/deep'])
+    assert.equal(await tpl(`{{{feed "${d}"}}}`), '', d);
+});
+test('feed truncates at 200 entries', async () => {
+  fs.mkdirSync(path.join(pub, 'many'));
+  for (let i = 0; i < 205; i++) w(`many/p${i}.gmi`, `# P${i}`);
+  assert.equal((await tpl('{{{feed "many" limit=500}}}')).split('\n').length, 200);
+});

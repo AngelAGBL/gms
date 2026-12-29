@@ -41,6 +41,12 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     w('_header.gmi', '# {{host}} header');
     w('_footer.gmi', 'footer {{year}}');
     w('inc.gmi', '{{{include "_header.gmi"}}}\nbody\n{{{include "/_footer.gmi"}}}\n{{{include "../x.gmi"}}}{{{include "+hello.js"}}}');
+    w('feed/one.gmi', '# First');
+    fs.utimesSync(path.join(srv.pub, 'feed', 'one.gmi'), new Date('2025-02-03T10:00:00Z'), new Date('2025-02-03T10:00:00Z'));
+    w('feed/two.gmi', 'plain');
+    fs.utimesSync(path.join(srv.pub, 'feed', 'two.gmi'), new Date('2026-01-01T10:00:00Z'), new Date('2026-01-01T10:00:00Z'));
+    w('feed/+hidden.gmi', '# no');
+    w('feedpage.gmi', '{{{feed "feed"}}}');
     w('+hello.js', 'export default () => "hello one";');
   });
   after(async () => {
@@ -95,6 +101,10 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     const r = await get('/inc.gmi');
     assert.equal(r.status, 20);
     assert.equal(r.body, `# localhost header\nbody\nfooter ${year}\n`);
+  });
+  test('feed lists a directory newest first', async () => {
+    const r = await get('/feedpage.gmi');
+    assert.equal(r.body, '=> /feed/two.gmi 2026-01-01 two\n=> /feed/one.gmi 2025-02-03 First');
   });
   test('dynamic routes', async () => {
     assert.equal((await get('/users/42/')).body, 'id=42');
