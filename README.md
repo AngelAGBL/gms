@@ -153,6 +153,43 @@ Content here...
 - `{{date}}` - Current ISO date
 - `{{year}}` - Current year
 - `{{{comments}}}` - Comments section (when enabled)
+- `{{path}}` - Requested path with a leading `/` (e.g. `/blog/post.gmi`)
+- `{{query}}` - Query string, percent-decoded (raw if the escapes are malformed)
+- `{{host}}` - Hostname of the request
+- `{{client.cn}}`, `{{client.fingerprint}}` - Common Name and SHA-256 fingerprint
+  (`AB:CD:...`, the form used by `ADMIN_CERT_FINGERPRINTS`) of the client
+  certificate. `client` is undefined without a certificate, so
+  `{{#if client}}...{{/if}}` works. The fingerprint is never written to the logs.
+
+Request values have control characters replaced by spaces and are capped
+(path and query 1024 characters, host, `cn` and fingerprint 128), so they are
+safe to use with `{{{ }}}`.
+
+Helpers that read the disk (paths are relative to `public/`; symlinks, reserved
+files such as `+x.gmi` or `.styles.ts`, and anything outside `public/` are
+ignored):
+
+- `{{{sortLinks "/a.gmi,Title A" "/b.gmi,Title B"}}}` - Link lines sorted by file
+  modification time, newest first. A missing file counts as 1970.
+- `{{{listGmiFiles "posts" "posts/index.gmi"}}}` - Links to the `.gmi` files of a
+  directory, newest first by creation time. `index.gmi` and the optional second
+  argument are left out.
+- `{{{breadcrumbs}}}` or `{{{breadcrumbs "start"}}}` - Navigation trail for
+  `{{path}}`, with the root labelled `home` or the given text. For
+  `/blog/post.gmi` it renders `=> / home`, `=> /blog/ blog` and
+  `=> /blog/post.gmi post.gmi`. Directories end in `/` (unlike `=> /blog blog`)
+  because only a trailing-slash URL maps to `index.gmi`.
+
+Comparison and logic helpers, for use inside `{{#if}}`:
+
+- `(eq a b)`, `(ne a b)` - strict equality and inequality.
+- `(gt a b)`, `(gte a b)`, `(lt a b)`, `(lte a b)` - numeric when both values are
+  numbers or numeric strings, string order when both are strings, otherwise false.
+- `(and a b ...)`, `(or a b ...)`, `(not a)` - logic on truthiness.
+
+```gemini
+{{#if (and client (eq host "example.org"))}}Hello {{client.cn}}{{else}}Hello guest{{/if}}
+```
 
 ### Example
 
@@ -569,6 +606,12 @@ export default function (handlebars: typeof Handlebars) {
 Then use them in any `.gmi`/`.hbs` template: `{{shout "hello"}}`. The file is
 loaded once at startup (restart to pick up changes) and is never served to
 clients.
+
+Helpers must be synchronous. Read the request context through
+`options.data.root` (the last argument of every helper), for example
+`options.data.root.path` or `options.data.root.client`. File access inside a
+custom helper blocks the server; the built-in disk helpers avoid this by
+loading their data before rendering.
 
 ## Contributing
 
