@@ -6,6 +6,7 @@ import { serveDynamicRoute } from './dynamic.ts';
 import { handleAdmin } from './admin.ts';
 import { config } from '../config/server.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
+import { proxyToUpstream } from '../runtime/upstream.ts';
 import { getSiteRoutes, matchSiteRoute, rewritePath } from '../runtime/site-routes.ts';
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
@@ -85,9 +86,14 @@ export async function handleRequest(
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
       return;
     }
-    logger.info(`Requested: ${url}, from: ${clientAddress}`);
     // Config-file routes (first match wins) pick the handler and may map the path under a root.
     const siteRoute = matchSiteRoute(getSiteRoutes(), hostname, pathname);
+    if (siteRoute?.type === 'proxy') {
+      // The proxy logs host, path and status itself: no query, no client certificate data.
+      await proxyToUpstream(socket as tls.TLSSocket, siteRoute, { hostname, pathname, rawQuery: input, clientAddress });
+      return;
+    }
+    logger.info(`Requested: ${url}, from: ${clientAddress}`);
     const servePath = siteRoute ? rewritePath(siteRoute, pathname) : pathname;
     // Reserved files are never served directly:
     //  - `+name` route sources (modules/scripts)

@@ -8,6 +8,8 @@ export const StatusCode = {
   SUCCESS: 20,
   REDIRECT_TEMPORARY: 30,
   TEMPORARY_FAILURE: 40,
+  SERVER_UNAVAILABLE: 41,
+  PROXY_ERROR: 43,
   SLOW_DOWN: 44,
   PERMANENT_FAILURE: 50,
   NOT_FOUND: 51,
@@ -67,3 +69,13 @@ export const STATS_MAX_UNIQUE_PER_DAY = 5000;
 export const STATS_PERSIST_ROUTES = 100;
 export const STATS_DEFAULT_RETENTION_DAYS = 30;
 export const STATS_MAX_RETENTION_DAYS = 90;
+/** Reverse proxy (config-file `type: proxy` routes) limits. */
+export const MAX_UPSTREAM_CONCURRENT = 64;
+/** Max time one proxied response may take in total. */
+export const UPSTREAM_TOTAL_TIMEOUT_MS = 120_000;
+/** Max time without bytes from the upstream while relaying. */
+export const UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
+/** Status line of a Gemini response: `<2 digits> <meta up to 1024 bytes>\r\n`. */
+export const MAX_UPSTREAM_HEADER = 1029;
+/** Max request line sent to an upstream (URL bytes without CRLF). */
+export const MAX_UPSTREAM_REQUEST = 1024;
