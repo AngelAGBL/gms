@@ -10,6 +10,7 @@ import { isAllowedDomain } from '../utils/validation.ts';
 import { audit, authenticateEffective, getAudit } from '../services/auth.ts';
 import {
   FileError,
+  appendLine,
   createFile,
   listDir,
   makeDir,
@@ -493,13 +494,14 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
     case 'append': {
       if (rel === '') throw new InputError('path');
       if (!has) return ask('p_append');
-      const st = await statEntry(rel);
-      if (!st) throw new FileError('NOT_FOUND');
-      if (st.isDir) throw new FileError('IS_DIR');
-      if (st.size > APPEND_MAX_EXISTING) return send(c.socket, StatusCode.BAD_REQUEST, t('too_big_edit'));
-      const { data } = await readFileLimited(rel, APPEND_MAX_EXISTING);
-      const sep = data.length > 0 && data[data.length - 1] !== 0x0a ? '\n' : '';
-      await writeAtomic(rel, Buffer.concat([data, Buffer.from(sep + value() + '\n', 'utf-8')]));
+      try {
+        await appendLine(rel, value(), APPEND_MAX_EXISTING);
+      } catch (error) {
+        if (error instanceof FileError && error.code === 'BAD_PATH' && error.message === 'File too large') {
+          return send(c.socket, StatusCode.BAD_REQUEST, t('too_big_edit'));
+        }
+        throw error;
+      }
       recordWrite(c, 'append', rel);
       return redirect(`${c.base}/files/${enc(rel)}${done('append')}`);
     }

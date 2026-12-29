@@ -1,3 +1,5 @@
+import net from 'net';
+
 /** Normalizes a SHA-256 fingerprint to 64 uppercase hex chars, or null if invalid. */
 export function normalizeFingerprint(value: string): string | null {
   const hex = value.trim().replace(/:/g, '').toUpperCase();
@@ -17,6 +19,43 @@ export function parseFingerprints(raw: string | undefined): { valid: string[]; i
   return { valid, invalid };
 }
 
+export interface TrustedSources {
+  list: net.BlockList;
+  valid: number;
+  invalid: number;
+}
+/** Parses a comma list of IPs and CIDRs (v4 or v6) into a BlockList; invalid entries are counted. */
+export function parseTrustedSources(raw: string | undefined): TrustedSources {
+  const list = new net.BlockList();
+  let valid = 0;
+  let invalid = 0;
+  for (const part of (raw ?? '').split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    const [addr, bits, extra] = entry.split('/');
+    const family = net.isIPv4(addr) ? 'ipv4' : net.isIPv6(addr) ? 'ipv6' : null;
+    const max = family === 'ipv4' ? 32 : 128;
+    if (!family || extra !== undefined) {
+      invalid++;
+    } else if (bits === undefined) {
+      list.addAddress(addr, family);
+      valid++;
+    } else if (/^\d{1,3}$/.test(bits) && Number(bits) <= max) {
+      list.addSubnet(addr, Number(bits), family);
+      valid++;
+    } else {
+      invalid++;
+    }
+  }
+  return { list, valid, invalid };
+}
+/** True when `address` is in the trusted set (IPv4-mapped IPv6 addresses are normalized). */
+export function isTrustedSource(trusted: TrustedSources, address: string | undefined): boolean {
+  if (!address) return false;
+  const a = address.replace(/^::ffff:/i, '');
+  const family = net.isIPv4(a) ? 'ipv4' : net.isIPv6(a) ? 'ipv6' : null;
+  return family !== null && trusted.list.check(a, family);
+}
 const ADMIN_TOKEN_MIN_LENGTH = 16;
 const TITAN_DEFAULT_MAX_SIZE = 10 * 1024 * 1024;
 const TITAN_HARD_MAX_SIZE = 512 * 1024 * 1024;
@@ -35,6 +74,7 @@ export function parseReloadInterval(raw: string | undefined): number {
   if (raw !== undefined && raw.trim() === '0') return 0;
   return Math.max(100, parsePositiveInt(raw, 10_000, 3_600_000));
 }
+const proxyTrusted = parseTrustedSources(process.env.PROXY_TRUSTED_SOURCES);
 const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
 const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
@@ -47,6 +87,8 @@ export const config = {
   port: process.env.PORT || 1965,
   lang: process.env.LANGUAGE || 'en',
   proxyEnabled: process.env.PROXY === 'true',
+  /** PROXY_TRUSTED_SOURCES: only these socket addresses may send a PROXY header (null = any). */
+  proxyTrustedSources: proxyTrusted.valid > 0 || proxyTrusted.invalid > 0 ? proxyTrusted : null,
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */
   logTimezone: process.env.LOG_TIMEZONE || process.env.TZ || 'UTC',
   /** Shared secret for Titan only (empty = unset or too short). Never log it. */
@@ -63,6 +105,10 @@ export const config = {
     invalidFingerprints: fingerprints.invalid,
   },
   titanMaxSize: parsePositiveInt(process.env.TITAN_MAX_SIZE, TITAN_DEFAULT_MAX_SIZE, TITAN_HARD_MAX_SIZE),
+  /** Max time without incoming body bytes during a Titan upload. */
+  titanIdleTimeoutMs: parsePositiveInt(process.env.TITAN_IDLE_TIMEOUT_MS, 30_000, 600_000),
+  /** Max simultaneous Titan uploads (all clients). */
+  titanMaxConcurrent: parsePositiveInt(process.env.TITAN_MAX_CONCURRENT, 4, 64),
   titanTimeoutMs: parsePositiveInt(process.env.TITAN_TIMEOUT_MS, TITAN_DEFAULT_TIMEOUT_MS),
   /** How long the stored-admin list is cached (revocation delay). */
   adminsCacheTtlMs: parsePositiveInt(process.env.ADMINS_CACHE_TTL_MS, 5000, 60000),

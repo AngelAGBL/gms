@@ -7,6 +7,9 @@ import { titan, gemini, type ConnectOptions } from '../scripts/titan-client.ts';
 
 export const MONGO = process.env.TEST_MONGO_URL;
 export const ROOT = path.resolve(import.meta.dirname, '..');
+if (!MONGO) {
+  console.error('\n!!! TEST_MONGO_URL is not set: ALL integration tests are being SKIPPED (start MongoDB and set TEST_MONGO_URL) !!!\n');
+}
 export const skip = MONGO ? false : 'TEST_MONGO_URL not set (the server needs MongoDB); skipping integration tests';
 
 export function haveOpenssl(): boolean {

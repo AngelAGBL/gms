@@ -4,7 +4,7 @@ import {
   authenticate, safeEqual, checkRate, recordFail, resetRateLimits,
   normalizeFingerprint,
 } from '../src/services/auth.ts';
-import { parseFingerprints, parsePositiveInt } from '../src/config/server.ts';
+import { isTrustedSource, parseFingerprints, parsePositiveInt, parseTrustedSources } from '../src/config/server.ts';
 
 const FP = 'AB'.repeat(32);
 const fpColon = FP.match(/../g)!.join(':').toLowerCase();
@@ -65,3 +65,19 @@ test('rate limit', () => {
   assert.equal(checkRate('1.2.3.4', t + 61_000), 0);
 });
 
+
+test('PROXY_TRUSTED_SOURCES parsing and matching', () => {
+  const t = parseTrustedSources('10.0.0.0/8, 192.0.2.7, ::1, 2001:db8::/32, nope, 10.0.0.0/33, 1.2.3.4/8/9,,');
+  assert.equal(t.valid, 4);
+  assert.equal(t.invalid, 3);
+  assert.equal(isTrustedSource(t, '10.20.30.40'), true);
+  assert.equal(isTrustedSource(t, '::ffff:10.1.1.1'), true);
+  assert.equal(isTrustedSource(t, '192.0.2.7'), true);
+  assert.equal(isTrustedSource(t, '192.0.2.8'), false);
+  assert.equal(isTrustedSource(t, '::1'), true);
+  assert.equal(isTrustedSource(t, '2001:db8::5'), true);
+  assert.equal(isTrustedSource(t, '2001:db9::5'), false);
+  assert.equal(isTrustedSource(t, undefined), false);
+  assert.equal(isTrustedSource(t, 'garbage'), false);
+  assert.equal(parseTrustedSources(undefined).valid, 0);
+});

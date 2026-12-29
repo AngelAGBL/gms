@@ -80,3 +80,22 @@ test('listing hides reserved and symlinks; mkdir/createFile', async () => {
   const st = await f.sitePublicStats();
   assert.ok(st.files >= 2);
 });
+test('atomic write keeps the file mode of the replaced file', async () => {
+  await f.writeAtomic('mode.gmi', 'a');
+  fs.chmodSync(path.join(pub, 'mode.gmi'), 0o600);
+  await f.writeAtomic('mode.gmi', 'b');
+  assert.equal(fs.statSync(path.join(pub, 'mode.gmi')).mode & 0o777, 0o600);
+  await f.writeAtomic('mode-new.gmi', 'c');
+  assert.equal(fs.statSync(path.join(pub, 'mode-new.gmi')).mode & 0o777, 0o644 & ~process.umask());
+});
+test('concurrent appends keep every line and leave no tmp', async () => {
+  await f.writeAtomic('log.txt', 'start');
+  await Promise.all(Array.from({ length: 20 }, (_, i) => f.appendLine('log.txt', `line ${i}`, 1024 * 1024)));
+  const lines = fs.readFileSync(path.join(pub, 'log.txt'), 'utf-8').trimEnd().split('\n');
+  assert.equal(lines.length, 21);
+  assert.equal(lines[0], 'start');
+  assert.deepEqual(new Set(lines.slice(1)), new Set(Array.from({ length: 20 }, (_, i) => `line ${i}`)));
+  assert.deepEqual(fs.readdirSync(pub).filter((n) => n.startsWith('.tmp-')), []);
+  assert.equal(await err(f.appendLine('missing.txt', 'x', 100)), 'NOT_FOUND');
+  assert.equal(await err(f.appendLine('log.txt', 'x', 3)), 'BAD_PATH');
+});

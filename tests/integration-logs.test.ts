@@ -6,6 +6,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type tls from 'node:tls';
+import { MongoClient } from 'mongodb';
+import { onlyDuplicateKeyErrors } from '../src/services/logs.ts';
 import { connect, exchange } from '../scripts/titan-client.ts';
 import { skip, haveOpenssl, makeCert, makeClient, startServer, MONGO, type Server } from './helpers.ts';
 
@@ -243,3 +245,27 @@ for (const mode of ['normal', 'proxy'] as const) {
     });
   });
 }
+
+describe('real MongoDB duplicate-key error shape', { skip }, () => {
+  test('insertMany ordered:false with an existing _id is recognized as duplicate-only', async () => {
+    const client = new MongoClient(MONGO!);
+    const db = `gemfw_dup_${rand()}`;
+    try {
+      await client.connect();
+      const col = client.db(db).collection<{ _id: number; v: number }>('t');
+      await col.insertMany([{ _id: 1, v: 1 }, { _id: 2, v: 2 }], { ordered: false });
+      let caught: unknown;
+      try {
+        await col.insertMany([{ _id: 2, v: 2 }, { _id: 3, v: 3 }], { ordered: false });
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught, 'a duplicate must throw');
+      assert.equal(onlyDuplicateKeyErrors(caught), true);
+      assert.equal(await col.countDocuments(), 3);
+    } finally {
+      await client.db(db).dropDatabase().catch(() => {});
+      await client.close();
+    }
+  });
+});

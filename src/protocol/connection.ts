@@ -6,6 +6,7 @@ import { handleTitan } from '../handlers/titan.ts';
 import { validateRequestBuffer } from '../utils/validation.ts';
 import { parseProxyV1Header, parseProxyV2Header } from './proxy.ts';
 import { getTlsOptions } from './tls.ts';
+import { config, isTrustedSource } from '../config/server.ts';
 import {
   MAX_PROXY_V1_SIZE,
   MAX_PROXY_V2_SIZE,
@@ -157,6 +158,14 @@ export function handleConnectionWithProxy(rawSocket: net.Socket): void {
   let connectionClosed = false;
   let proxyHeaderLength = 0;
 
+  // With PROXY_TRUSTED_SOURCES set, only listed sockets may speak PROXY (fail closed).
+  const trusted = config.proxyTrustedSources;
+  if (trusted && !isTrustedSource(trusted, rawSocket.remoteAddress)) {
+    logger.warn('PROXY header from untrusted source, connection closed');
+    rawSocket.on('error', () => {});
+    rawSocket.destroy();
+    return;
+  }
   const closeConnection = (message?: string) => {
     if (connectionClosed) return;
     connectionClosed = true;

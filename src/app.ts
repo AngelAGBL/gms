@@ -64,6 +64,12 @@ if (config.adminWarnings.invalidFingerprints > 0) {
     `⚠  ${config.adminWarnings.invalidFingerprints} invalid entr(y/ies) in ADMIN_CERT_FINGERPRINTS ignored`
   );
 }
+if (config.proxyTrustedSources && config.proxyTrustedSources.invalid > 0) {
+  logger.warn(`⚠  ${config.proxyTrustedSources.invalid} invalid entr(y/ies) in PROXY_TRUSTED_SOURCES ignored`);
+}
+if (config.proxyEnabled && !config.proxyTrustedSources) {
+  logger.warn('⚠  PROXY=true without PROXY_TRUSTED_SOURCES: any client can forge its address with a PROXY header');
+}
 logger.info(
   `/admin: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
     config.adminFingerprints.length

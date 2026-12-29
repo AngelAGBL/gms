@@ -20,6 +20,8 @@ export interface TlsOptions {
 export interface CertInfo {
   validTo: string;
   fingerprint256: string;
+  /** Set when the certificate is expired or not yet valid (still usable). */
+  warning: string | null;
 }
 /**
  * Reads the key/cert pair and checks that both parse and match. Throws on any problem; error
@@ -51,10 +53,19 @@ export function validateTlsPair(key: Buffer, cert: Buffer): CertInfo {
   } catch {
     throw new Error('certificate and key were rejected by the TLS library');
   }
-  return { validTo: x509.validTo, fingerprint256: x509.fingerprint256 };
+  return { validTo: x509.validTo, fingerprint256: x509.fingerprint256, warning: certValidityWarning(x509.validFrom, x509.validTo, new Date()) };
+}
+/** Warning text when the certificate is expired or not yet valid at `now`, else null. */
+export function certValidityWarning(validFrom: string | Date, validTo: string | Date, now: Date): string | null {
+  const from = new Date(validFrom).getTime();
+  const to = new Date(validTo).getTime();
+  if (Number.isFinite(to) && now.getTime() > to) return `certificate expired on ${new Date(to).toISOString()}`;
+  if (Number.isFinite(from) && now.getTime() < from) return `certificate is not valid before ${new Date(from).toISOString()}`;
+  return null;
 }
 // Initial load: a failure here throws and aborts startup, as before (fail closed).
 const initial = loadTlsPair(config.tls.keyPath, config.tls.certPath);
+if (initial.info.warning) logger.warn(`⚠  TLS certificate problem: ${initial.info.warning}`);
 let current: TlsOptions = { key: initial.key, cert: initial.cert, requestCert: true, rejectUnauthorized: false };
 /** The options for the next connection. Always call this per connection; never cache the result. */
 export function getTlsOptions(): TlsOptions {
@@ -128,6 +139,7 @@ export function startTlsReloader(opts: TlsReloaderOptions): TlsReloader {
       reportedFailure = null;
       attempts = 0;
       logger.info(`🔐 TLS certificate reloaded (expires ${pair.info.validTo}, SHA-256 ${pair.info.fingerprint256})`);
+      if (pair.info.warning) logger.warn(`⚠  TLS certificate problem (still applied): ${pair.info.warning}`);
     } catch (error) {
       if (attempts < maxRetries) {
         attempts++;
@@ -153,7 +165,12 @@ export function startTlsReloader(opts: TlsReloaderOptions): TlsReloader {
       logger.debug('TLS reload: key or certificate not readable right now');
       return;
     }
-    if (digest === applied || digest === reportedFailure) return;
+    if (digest === applied) {
+      // Back to the working pair: a later identical bad pair must be reported again.
+      reportedFailure = null;
+      return;
+    }
+    if (digest === reportedFailure) return;
     attempts = 0;
     attempt(digest);
   };

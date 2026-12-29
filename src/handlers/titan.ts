@@ -1,7 +1,7 @@
 import type tls from 'tls';
 import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
-import { MAX_TITAN_CONCURRENT, REQUEST_TIMEOUT, StatusCode } from '../constants.ts';
+import { StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
 import { SafePathError, encodePathForUrl, resolveSafePath } from '../utils/safe-path.ts';
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
@@ -230,7 +230,7 @@ export async function handleTitan(
       return reply(StatusCode.BAD_REQUEST, 'Bad Request: invalid path');
     }
 
-    if (activeUploads >= MAX_TITAN_CONCURRENT || (uploadsByAddress.get(clientAddress) ?? 0) >= MAX_UPLOADS_PER_ADDRESS) {
+    if (activeUploads >= config.titanMaxConcurrent || (uploadsByAddress.get(clientAddress) ?? 0) >= MAX_UPLOADS_PER_ADDRESS) {
       return reply(StatusCode.SLOW_DOWN, '5');
     }
     activeUploads++;
@@ -293,7 +293,7 @@ export async function handleTitan(
 
     const resetIdle = () => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => void fail(StatusCode.TEMPORARY_FAILURE, 'Timeout'), REQUEST_TIMEOUT);
+      idleTimer = setTimeout(() => void fail(StatusCode.TEMPORARY_FAILURE, 'Timeout'), config.titanIdleTimeoutMs);
     };
 
     const consume = (chunk: Buffer): Promise<void> => {

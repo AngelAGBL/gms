@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test';
+import { describe, test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,8 @@ if (initial) {
   process.env.TLS_KEY = initial.key;
   process.env.TLS_CERT = initial.cert;
 }
-const { startTlsReloader, getTlsOptions, validateTlsPair } = skip ? ({} as never) : await import('../src/protocol/tls.ts');
+const { startTlsReloader, getTlsOptions, validateTlsPair, certValidityWarning } = skip ? ({} as never) : await import('../src/protocol/tls.ts');
+const { default: logger } = await import('../src/config/logger.ts');
 const { parseReloadInterval } = await import('../src/config/server.ts');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 describe('TLS reloader', { skip }, () => {
@@ -55,6 +56,32 @@ describe('TLS reloader', { skip }, () => {
     assert.throws(() => validateTlsPair(Buffer.from('x'), fs.readFileSync(a.cert)), /could not be parsed/);
     assert.throws(() => validateTlsPair(fs.readFileSync(a.key), Buffer.from('x')), /not a valid/);
   });
+  test('the same bad pair is reported again after a good one was applied in between', async () => {
+    const warn = mock.method(logger, 'warn', () => {});
+    try {
+      const good = makeCert(dir, 'good');
+      const bad = makeCert(dir, 'bad');
+      const badPair = () => {
+        fs.copyFileSync(bad.cert, crt);
+        fs.copyFileSync(good.key, key);
+      };
+      const ignored = () => warn.mock.calls.filter((c) => String(c.arguments[0]).includes('change ignored')).length;
+      const before = applied.length;
+      badPair();
+      await sleep(500);
+      assert.equal(ignored(), 1);
+      fs.copyFileSync(good.cert, crt);
+      await sleep(400);
+      assert.equal(applied.length, before + 1);
+      badPair();
+      await sleep(500);
+      assert.equal(ignored(), 2);
+      fs.copyFileSync(good.cert, crt);
+      await sleep(300);
+    } finally {
+      warn.mock.restore();
+    }
+  });
   test('stop() ends polling', async () => {
     r.stop();
     const n = applied.length;
@@ -72,5 +99,14 @@ describe('TLS_RELOAD_INTERVAL_MS parsing', () => {
     assert.equal(parseReloadInterval('5'), 100);
     assert.equal(parseReloadInterval('abc'), 10_000);
     assert.equal(parseReloadInterval('999999999'), 3_600_000);
+  });
+});
+describe('certValidityWarning', { skip }, () => {
+  const from = 'Jan  1 00:00:00 2024 GMT';
+  const to = 'Jan  1 00:00:00 2025 GMT';
+  test('expired, not yet valid and valid', () => {
+    assert.match(certValidityWarning(from, to, new Date('2026-01-01T00:00:00Z'))!, /expired/);
+    assert.match(certValidityWarning(from, to, new Date('2023-01-01T00:00:00Z'))!, /not valid before/);
+    assert.equal(certValidityWarning(from, to, new Date('2024-06-01T00:00:00Z')), null);
   });
 });

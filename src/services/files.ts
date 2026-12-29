@@ -173,6 +173,8 @@ export interface PendingWrite {
   tmp: string;
   target: string;
   rel: string;
+  /** Permission bits to keep (those of the file being replaced, else 0644). */
+  mode: number;
 }
 
 /**
@@ -194,7 +196,7 @@ export async function beginWrite(rel: string): Promise<PendingWrite> {
       fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW,
       0o644
     );
-    return { fh, tmp, target: full, rel: norm };
+    return { fh, tmp, target: full, rel: norm, mode: existing ? existing.mode & 0o777 : 0o644 };
   } catch (error) {
     throw mapIo(error);
   }
@@ -210,10 +212,24 @@ export async function commitWrite(p: PendingWrite): Promise<void> {
     if (full !== p.target || st?.isDirectory() || st?.isSymbolicLink()) {
       throw new FileError(st?.isDirectory() ? 'IS_DIR' : 'FORBIDDEN');
     }
+    await fs.chmod(p.tmp, p.mode);
     await fs.rename(p.tmp, p.target);
   } catch (error) {
     await fs.unlink(p.tmp).catch(() => {});
     throw mapIo(error);
+  }
+  await syncDir(path.dirname(p.target));
+}
+/** Best-effort fsync of a directory so a rename survives a crash. Errors are ignored. */
+async function syncDir(dir: string): Promise<void> {
+  let fh;
+  try {
+    fh = await fs.open(dir, fsc.O_RDONLY);
+    await fh.sync();
+  } catch {
+    // Not supported on every filesystem.
+  } finally {
+    await fh?.close().catch(() => {});
   }
 }
 
@@ -236,6 +252,31 @@ export async function writeAtomic(rel: string, data: Buffer | string): Promise<v
   await commitWrite(p);
 }
 
+const appendQueues = new Map<string, Promise<unknown>>();
+/**
+ * Appends `text` plus a newline to a file (adding a newline first when the file does not end with
+ * one). Appends to the same path run one after another so none is lost (single process).
+ * Throws BAD_PATH when the existing file is larger than `maxExisting`.
+ */
+export function appendLine(rel: string, text: string, maxExisting: number): Promise<void> {
+  const key = rel.split('/').filter(Boolean).join('/');
+  const prev = appendQueues.get(key) ?? Promise.resolve();
+  const run = prev.catch(() => {}).then(async () => {
+    const st = await statEntry(rel);
+    if (!st) throw new FileError('NOT_FOUND');
+    if (st.isDir) throw new FileError('IS_DIR');
+    if (st.size > maxExisting) throw new FileError('BAD_PATH', 'File too large');
+    const { data } = await readFileLimited(rel, maxExisting);
+    const sep = data.length > 0 && data[data.length - 1] !== 0x0a ? '\n' : '';
+    await writeAtomic(rel, Buffer.concat([data, Buffer.from(sep + text + '\n', 'utf-8')]));
+  });
+  appendQueues.set(key, run);
+  void run.then(
+    () => appendQueues.get(key) === run && appendQueues.delete(key),
+    () => appendQueues.get(key) === run && appendQueues.delete(key)
+  );
+  return run;
+}
 /** Creates an empty file; fails with EXISTS if something is already there. */
 export async function createFile(rel: string): Promise<void> {
   const { full, rel: norm } = await resolve(rel);
