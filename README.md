@@ -82,7 +82,13 @@ bun run dev
 │   │   ├── static.ts      # Static file serving + comments
 │   │   ├── dynamic.ts     # Dynamic routes (modules + scripts)
 │   │   ├── titan.ts       # Titan uploads
-│   │   ├── admin.ts       # /admin CMS panel
+│   │   ├── admin.ts       # /admin CMS panel (routing, auth)
+│   │   ├── admin/         # Panel pages and actions
+│   │   │   ├── ui.ts          # Shared helpers, page chrome, audit
+│   │   │   ├── files.ts       # File browser and raw view
+│   │   │   ├── actions.ts     # /admin/do/* write actions
+│   │   │   ├── accounts.ts    # Users and comments pages
+│   │   │   └── monitoring.ts  # Status, log, stats, backup, help
 │   │   └── logs.ts        # /admin/logs (hub, live, history)
 │   ├── runtime/           # Dynamic route resolution + execution
 │   │   ├── routing.ts     # SvelteKit-style route matching
