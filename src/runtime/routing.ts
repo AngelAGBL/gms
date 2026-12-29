@@ -45,9 +45,9 @@ function parsePattern(name: string): Pattern {
   return { kind: 'literal', value: name };
 }
 
-function readDir(dirAbs: string): fs.Dirent[] {
+async function readDir(dirAbs: string): Promise<fs.Dirent[]> {
   try {
-    return fs.readdirSync(dirAbs, { withFileTypes: true });
+    return await fs.promises.readdir(dirAbs, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -218,8 +218,12 @@ function dirCandidates(
  * Directory-route resolution (trailing slash): every segment is matched by a
  * directory, ending in a terminal (index/optional/rest) route file.
  */
-function matchDir(dirAbs: string, segments: string[], params: Params): RouteMatch | null {
-  const entries = readDir(dirAbs);
+async function matchDir(
+  dirAbs: string,
+  segments: string[],
+  params: Params
+): Promise<RouteMatch | null> {
+  const entries = await readDir(dirAbs);
 
   if (segments.length === 0) {
     const terminal = terminalFile(dirAbs, entries, params);
@@ -227,7 +231,7 @@ function matchDir(dirAbs: string, segments: string[], params: Params): RouteMatc
   }
 
   for (const cand of dirCandidates(dirAbs, entries, segments, params)) {
-    const m = matchDir(cand.childAbs, cand.segments, cand.params);
+    const m = await matchDir(cand.childAbs, cand.segments, cand.params);
     if (m) return m;
   }
   return null;
@@ -239,8 +243,12 @@ function matchDir(dirAbs: string, segments: string[], params: Params): RouteMatc
  * directories may also consume zero segments; rest directories (which end in an
  * index) are reserved for directory mode.
  */
-function matchFile(dirAbs: string, segments: string[], params: Params): RouteMatch | null {
-  const entries = readDir(dirAbs);
+async function matchFile(
+  dirAbs: string,
+  segments: string[],
+  params: Params
+): Promise<RouteMatch | null> {
+  const entries = await readDir(dirAbs);
 
   if (segments.length === 0) {
     return terminalFile(dirAbs, entries, params);
@@ -263,7 +271,7 @@ function matchFile(dirAbs: string, segments: string[], params: Params): RouteMat
       if (!d.isDirectory()) continue;
       const p = parsePattern(d.name);
       if (p.kind === 'optional' && accept(p.matcher, '')) {
-        const m = matchFile(path.join(dirAbs, d.name), segments, {
+        const m = await matchFile(path.join(dirAbs, d.name), segments, {
           ...params,
           [p.name]: '',
         });
@@ -277,7 +285,7 @@ function matchFile(dirAbs: string, segments: string[], params: Params): RouteMat
   // directories are not used here — they belong to directory (slash) routes.
   for (const d of entries) {
     if (d.isDirectory() && parsePattern(d.name).kind === 'literal' && d.name === seg) {
-      const m = matchFile(path.join(dirAbs, d.name), rest, params);
+      const m = await matchFile(path.join(dirAbs, d.name), rest, params);
       if (m) return m;
     }
   }
@@ -285,7 +293,7 @@ function matchFile(dirAbs: string, segments: string[], params: Params): RouteMat
     if (!d.isDirectory()) continue;
     const p = parsePattern(d.name);
     if (p.kind === 'param' && accept(p.matcher, seg)) {
-      const m = matchFile(path.join(dirAbs, d.name), rest, { ...params, [p.name]: seg });
+      const m = await matchFile(path.join(dirAbs, d.name), rest, { ...params, [p.name]: seg });
       if (m) return m;
     }
   }
@@ -295,11 +303,11 @@ function matchFile(dirAbs: string, segments: string[], params: Params): RouteMat
     if (p.kind !== 'optional') continue;
     // Consume one segment, then consume zero.
     if (accept(p.matcher, seg)) {
-      const m = matchFile(path.join(dirAbs, d.name), rest, { ...params, [p.name]: seg });
+      const m = await matchFile(path.join(dirAbs, d.name), rest, { ...params, [p.name]: seg });
       if (m) return m;
     }
     if (accept(p.matcher, '')) {
-      const m = matchFile(path.join(dirAbs, d.name), segments, { ...params, [p.name]: '' });
+      const m = await matchFile(path.join(dirAbs, d.name), segments, { ...params, [p.name]: '' });
       if (m) return m;
     }
   }
@@ -316,13 +324,13 @@ function matchFile(dirAbs: string, segments: string[], params: Params): RouteMat
  * directories and route-file names may use `[param]`, `[[optional]]` and
  * `[...rest]` patterns, each with an optional `=matcher` constraint.
  */
-export function matchRoute(pathname: string): RouteMatch | null {
+export async function matchRoute(pathname: string): Promise<RouteMatch | null> {
   const directoryMode = pathname === '' || pathname.endsWith('/');
   const segments = pathname.split('/').filter(Boolean);
 
   const match = directoryMode
-    ? matchDir(PUBLIC_ROOT, segments, {})
-    : matchFile(PUBLIC_ROOT, segments, {});
+    ? await matchDir(PUBLIC_ROOT, segments, {})
+    : await matchFile(PUBLIC_ROOT, segments, {});
 
   // Defense in depth: never resolve outside the public directory.
   if (

@@ -19,7 +19,7 @@ const fileModTimes = new Map<string, number>();
  * on disk since it was last loaded.
  */
 async function loadRouteHandler(fullPath: string): Promise<DynamicRouteHandler | null> {
-  const currentMtime = fs.statSync(fullPath).mtimeMs;
+  const currentMtime = (await fs.promises.stat(fullPath)).mtimeMs;
   const knownMtime = fileModTimes.get(fullPath);
 
   if (knownMtime !== currentMtime) {
@@ -140,7 +140,7 @@ export async function serveDynamicRoute(
   pathname: string,
   input: string
 ): Promise<boolean> {
-  const route = matchRoute(pathname);
+  const route = await matchRoute(pathname);
   if (!route) return false;
 
   const { fullPath, ext, params } = route;
