@@ -1,11 +1,7 @@
 import net from 'net';
-
-/** Normalizes a SHA-256 fingerprint to 64 uppercase hex chars, or null if invalid. */
-export function normalizeFingerprint(value: string): string | null {
-  const hex = value.trim().replace(/:/g, '').toUpperCase();
-  return /^[0-9A-F]{64}$/.test(hex) ? hex : null;
-}
-
+import { ConfigError, normalizeFingerprint } from './common.ts';
+import { loadConfigFile, type FileConfig } from './file.ts';
+export { ConfigError, normalizeFingerprint };
 /** Parses ADMIN_CERT_FINGERPRINTS; invalid entries are counted, not kept. */
 export function parseFingerprints(raw: string | undefined): { valid: string[]; invalid: number } {
   const valid: string[] = [];
@@ -74,8 +70,6 @@ export function parseReloadInterval(raw: string | undefined): number {
   if (raw !== undefined && raw.trim() === '0') return 0;
   return Math.max(100, parsePositiveInt(raw, 10_000, 3_600_000));
 }
-/** Invalid configuration: reported once at startup without a stack trace. */
-export class ConfigError extends Error {}
 /** Prints a startup ConfigError as `Configuration error: ...` and exits; other errors are rethrown. */
 function failOnConfigError<T>(build: () => T): T {
   try {
@@ -101,7 +95,37 @@ export function parseAdminPath(raw: string | undefined): string {
   }
   return value;
 }
-const proxyTrusted = parseTrustedSources(process.env.PROXY_TRUSTED_SOURCES);
+export interface ServerSettings {
+  allowedDomains: string[];
+  publicDir: string;
+  port: string | number;
+  lang: string;
+  proxyEnabled: boolean;
+  /** Raw comma list for parseTrustedSources, or undefined. */
+  proxyTrustedRaw: string | undefined;
+}
+type Env = Record<string, string | undefined>;
+/**
+ * Precedence for the `server` settings: environment variable (when set) over config file over
+ * built-in default. DOMAINS/PORT/LANGUAGE/PUBLIC_DIR/PROXY_TRUSTED_SOURCES count as set when
+ * non-empty; PROXY when defined, so PROXY=false overrides `proxy_protocol: true`.
+ */
+export function mergeServerSettings(env: Env, file: FileConfig['server'] = {}): ServerSettings {
+  return {
+    allowedDomains: env.DOMAINS ? env.DOMAINS.split(',').map((d) => d.trim()) : (file.domains ?? ['localhost']),
+    publicDir: env.PUBLIC_DIR || file.public_dir || 'public',
+    port: env.PORT || file.port || 1965,
+    lang: env.LANGUAGE || file.language || 'en',
+    proxyEnabled: env.PROXY !== undefined ? env.PROXY === 'true' : (file.proxy_protocol ?? false),
+    proxyTrustedRaw: env.PROXY_TRUSTED_SOURCES || file.proxy_trusted_sources?.join(','),
+  };
+}
+/** CONFIG_FILE (default /config/config.yml). A missing default file is fine; the file is YAML. */
+const configFilePath = process.env.CONFIG_FILE || '/config/config.yml';
+const configFileExplicit = Boolean(process.env.CONFIG_FILE);
+const loadedFile = failOnConfigError(() => loadConfigFile(configFilePath));
+const settings = mergeServerSettings(process.env, loadedFile?.config.server);
+const proxyTrusted = parseTrustedSources(settings.proxyTrustedRaw);
 const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
 const adminToken = rawAdminToken.length >= ADMIN_TOKEN_MIN_LENGTH ? rawAdminToken : '';
@@ -110,13 +134,15 @@ const adminPath = failOnConfigError(() => parseAdminPath(process.env.ADMIN_PATH)
 export const config = {
   /** URL segment of the admin panel (ADMIN_PATH, default `admin`). */
   adminPath,
-  allowedDomains: process.env.DOMAINS
-    ? process.env.DOMAINS.split(',').map((d) => d.trim())
-    : ['localhost'],
-  publicDir: process.env.PUBLIC_DIR || 'public',
-  port: process.env.PORT || 1965,
-  lang: process.env.LANGUAGE || 'en',
-  proxyEnabled: process.env.PROXY === 'true',
+  allowedDomains: settings.allowedDomains,
+  publicDir: settings.publicDir,
+  port: settings.port,
+  lang: settings.lang,
+  proxyEnabled: settings.proxyEnabled,
+  /** Config file (CONFIG_FILE); `loaded` is false when it does not exist. */
+  configFile: { path: configFilePath, explicit: configFileExplicit, loaded: loadedFile !== null },
+  /** `routes:` of the config file as parsed; validated by validateRoutes at startup. */
+  fileRoutes: loadedFile?.config.routes ?? [],
   /** PROXY_TRUSTED_SOURCES: only these socket addresses may send a PROXY header (null = any). */
   proxyTrustedSources: proxyTrusted.valid > 0 || proxyTrusted.invalid > 0 ? proxyTrusted : null,
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */

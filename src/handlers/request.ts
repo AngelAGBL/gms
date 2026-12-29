@@ -6,6 +6,7 @@ import { serveDynamicRoute } from './dynamic.ts';
 import { handleAdmin } from './admin.ts';
 import { config } from '../config/server.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
+import { getSiteRoutes, matchSiteRoute, rewritePath } from '../runtime/site-routes.ts';
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
@@ -85,22 +86,23 @@ export async function handleRequest(
       return;
     }
     logger.info(`Requested: ${url}, from: ${clientAddress}`);
-
+    // Config-file routes (first match wins) pick the handler and may map the path under a root.
+    const siteRoute = matchSiteRoute(getSiteRoutes(), hostname, pathname);
+    const servePath = siteRoute ? rewritePath(siteRoute, pathname) : pathname;
     // Reserved files are never served directly:
     //  - `+name` route sources (modules/scripts)
     //  - the `.styles` / `.matchers` config modules
     // Other dotfiles (e.g. `.well-known/...`) are served normally.
-    const pathParts = pathname.split('/').filter((p) => p);
+    const pathParts = servePath.split('/').filter((p) => p);
     if (pathParts.some(isReservedPart)) {
       socket.write(`${StatusCode.NOT_FOUND} Not Found\r\n`);
       return;
     }
-
+    const type = siteRoute?.type ?? 'files';
     // Dynamic routes take precedence over static files.
     const served =
-      (await serveDynamicRoute(socket, pathname, input)) ||
-      (await serveStaticFile(socket, pathname, input, hostname));
-
+      (type !== 'static' && (await serveDynamicRoute(socket, servePath, input))) ||
+      (type !== 'dynamic' && (await serveStaticFile(socket, servePath, input, hostname)));
     if (!served) {
       socket.write(`${StatusCode.NOT_FOUND} Not Found\r\n`);
       logger.warn(`Not found: ${pathname}`);

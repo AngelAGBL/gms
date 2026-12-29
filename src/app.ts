@@ -1,7 +1,7 @@
 import tls from 'tls';
 import net from 'net';
 import logger from './config/logger.ts';
-import { config } from './config/server.ts';
+import { config, ConfigError } from './config/server.ts';
 import { database } from './config/database.ts';
 import { getTlsOptions, startTlsReloader } from './protocol/tls.ts';
 import { handleConnectionWithProxy, handleTLSSocket } from './protocol/connection.ts';
@@ -10,9 +10,20 @@ import { sweepTempFiles } from './services/files.ts';
 import { recover, startSweeper } from './services/import.ts';
 import { PUBLIC_ROOT } from './utils/safe-path.ts';
 import { loadMatchers } from './runtime/matchers.ts';
+import { setSiteRoutes, validateRoutes } from './runtime/site-routes.ts';
 import { attachStatsStore, createMongoStatsStore, flushStats, stats } from './services/stats.ts';
 import { attachPersistence, createMongoPersistence, flushLogs } from './services/logs.ts';
 
+// Config-file routes are checked against the final domains, ADMIN_PATH and port before anything starts.
+try {
+  setSiteRoutes(
+    validateRoutes(config.fileRoutes, { domains: config.allowedDomains, adminPath: config.adminPath, port: Number(config.port) })
+  );
+} catch (error) {
+  if (!(error instanceof ConfigError)) throw error;
+  console.error(`Configuration error: ${error.message}`);
+  process.exit(1);
+}
 await database.connect();
 attachPersistence(createMongoPersistence(database.getLogsCollection()));
 
@@ -86,6 +97,16 @@ if (config.proxyTrustedSources && config.proxyTrustedSources.invalid > 0) {
 }
 if (config.proxyEnabled && !config.proxyTrustedSources) {
   logger.warn('⚠  PROXY=true without PROXY_TRUSTED_SOURCES: any client can forge its address with a PROXY header');
+}
+if (config.configFile.loaded) {
+  logger.info(`Config file: ${config.configFile.path} (${config.fileRoutes.length} routes)`);
+} else if (config.configFile.explicit) {
+  logger.warn(`⚠  CONFIG_FILE ${config.configFile.path} does not exist; using environment variables only`);
+}
+for (const r of config.fileRoutes) {
+  if (r.type === 'proxy' && r.tlsInsecure) {
+    logger.warn(`⚠  Proxy route /${r.path} (${r.upstream?.host}:${r.upstream?.port}): tls_insecure is on, the upstream certificate is not verified`);
+  }
 }
 logger.info(
   `/${config.adminPath}: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${

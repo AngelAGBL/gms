@@ -1,0 +1,167 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const { parseConfigFile, loadConfigFile, MAX_CONFIG_BYTES } = await import('../src/config/file.ts');
+const { mergeServerSettings, ConfigError } = await import('../src/config/server.ts');
+const { validateRoutes } = await import('../src/runtime/site-routes.ts');
+const FP = 'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89';
+const ctx = { domains: ['example.org', 'Other.Org'], adminPath: 'panel', port: 1965 };
+const err = (text: string) => {
+  try {
+    validateRoutes(parseConfigFile(text).routes, ctx);
+  } catch (e) {
+    assert.ok(e instanceof ConfigError, String(e));
+    return e.message;
+  }
+  assert.fail(`accepted: ${text}`);
+};
+test('a full valid file parses', () => {
+  const fc = parseConfigFile(`
+server:
+  domains: [example.org, other.org]
+  port: 1966
+  language: es-MX
+  public_dir: site
+  proxy_protocol: true
+  proxy_trusted_sources: [10.0.0.0/8, "::1"]
+routes:
+  - host: example.org
+    path: /blog/
+    root: sites/blog
+  - path: /api
+    type: dynamic
+  - path: /gemlog
+    type: proxy
+    upstream: gemini://Backend.internal:1966
+    send_proxy_protocol: v2
+    tls_fingerprint: "${FP}"
+    timeout_ms: 5000
+    max_response_bytes: 2048
+`);
+  assert.equal(fc.server.port, 1966);
+  assert.deepEqual(fc.server.proxy_trusted_sources, ['10.0.0.0/8', '::1']);
+  assert.equal(fc.routes.length, 3);
+  assert.equal(fc.routes[0].path, 'blog');
+  assert.equal(fc.routes[0].root, 'sites/blog');
+  assert.equal(fc.routes[0].type, 'files');
+  const p = fc.routes[2];
+  assert.deepEqual(p.upstream, { host: 'backend.internal', port: 1966 });
+  assert.equal(p.sendProxyProtocol, 'v2');
+  assert.equal(p.tlsFingerprint, FP.replaceAll(':', ''));
+  assert.equal(validateRoutes(fc.routes, ctx).length, 3);
+});
+test('empty files and empty mappings change nothing', () => {
+  for (const t of ['', '# only a comment\n', '{}', 'server: {}\nroutes: []']) {
+    const fc = parseConfigFile(t);
+    assert.deepEqual(fc.server, {});
+    assert.deepEqual(fc.routes, []);
+  }
+});
+test('upstream defaults', () => {
+  const r = parseConfigFile('routes:\n  - type: proxy\n    upstream: gemini://up.example\n').routes[0];
+  assert.deepEqual(r.upstream, { host: 'up.example', port: 1965 });
+  assert.equal(r.timeoutMs, 10_000);
+  assert.equal(r.maxResponseBytes, 10 * 1024 * 1024);
+  assert.equal(r.sendProxyProtocol, 'none');
+  assert.equal(r.tlsInsecure, false);
+});
+test('invalid files name the key', () => {
+  const bad: Array<[string, RegExp]> = [
+    ['server: 3', /server: must be a mapping/],
+    ['servr: {}', /servr: unknown key/],
+    ['server:\n  prot: 1', /server\.prot: unknown key/],
+    ['server:\n  port: 0', /server\.port/],
+    ['server:\n  port: "1965"', /server\.port/],
+    ['server:\n  domains: []', /server\.domains/],
+    ['server:\n  domains: ["a/b"]', /server\.domains\[0\]/],
+    ['server:\n  language: "en\\nx"', /server\.language/],
+    ['server:\n  proxy_protocol: "yes please"', /server\.proxy_protocol/],
+    ['server:\n  proxy_trusted_sources: [nope]', /proxy_trusted_sources\[0\]/],
+    ['server:\n  proxy_trusted_sources: ["10.0.0.0/33"]', /proxy_trusted_sources\[0\]/],
+    ['routes: {}', /routes: must be a list/],
+    ['routes:\n  - type: nope', /routes\[0\]\.type/],
+    ['routes:\n  - path: blog', /routes\[0\]\.path: must start/],
+    ['routes:\n  - path: /a/../b', /routes\[0\]\.path/],
+    ['routes:\n  - path: /a%20b', /routes\[0\]\.path/],
+    ['routes:\n  - path: /+x', /routes\[0\]\.path/],
+    ['routes:\n  - root: ../x', /routes\[0\]\.root/],
+    ['routes:\n  - type: static\n    upstream: gemini://x', /routes\[0\]\.upstream: only allowed/],
+    ['routes:\n  - type: proxy\n    root: a\n    upstream: gemini://x', /routes\[0\]\.root: not allowed/],
+    ['routes:\n  - type: proxy', /routes\[0\]\.upstream: required/],
+    ['routes:\n  - type: proxy\n    upstream: https://x', /scheme/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://u:p@x', /credentials/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x/?q=1', /query/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x/#f', /query or fragment/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x/path', /path/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x:0', /upstream/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x:70000', /upstream/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://', /upstream/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    send_proxy_protocol: v3', /send_proxy_protocol/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    tls_fingerprint: abc', /tls_fingerprint/],
+    [`routes:\n  - type: proxy\n    upstream: gemini://x\n    tls_fingerprint: "${FP}"\n    tls_insecure: true`, /tls_fingerprint: cannot be combined/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    timeout_ms: 60001', /timeout_ms/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    max_response_bytes: 268435457', /max_response_bytes/],
+    ['a: [1\n', /invalid YAML/],
+    ['a: 1\na: 2\n', /invalid YAML/],
+  ];
+  for (const [text, re] of bad) {
+    assert.throws(() => parseConfigFile(text), (e: unknown) => e instanceof ConfigError && re.test(e.message), `${text} -> ${re}`);
+  }
+});
+test('at most 64 routes and a bounded alias count', () => {
+  const route = '  - path: /a\n';
+  assert.equal(parseConfigFile('routes:\n' + route.repeat(64)).routes.length, 64);
+  assert.throws(() => parseConfigFile('routes:\n' + route.repeat(65)), /at most 64/);
+  const aliases = 'x: &a [1]\nroutes: [' + Array(20).fill('*a').join(',') + ']\n';
+  assert.throws(() => parseConfigFile(aliases), ConfigError);
+});
+test('context checks: host, admin prefix, reserved names, shadowing, loops', () => {
+  assert.match(err('routes:\n  - host: nope.org'), /routes\[0\]\.host/);
+  assert.match(err('routes:\n  - path: /Panel/x'), /admin path/);
+  assert.match(err('routes:\n  - path: /panel'), /admin path/);
+  assert.match(err('routes:\n  - root: panel/x'), /root/);
+  assert.match(err('routes:\n  - root: .styles.ts'), /reserved/);
+  assert.match(err('routes:\n  - path: /.tmp-titan-x'), /reserved/);
+  assert.match(err('routes:\n  - type: proxy\n    upstream: gemini://example.org'), /loop/);
+  assert.match(err('routes:\n  - type: proxy\n    upstream: gemini://localhost:1965'), /loop/);
+  assert.match(err('routes:\n  - type: proxy\n    upstream: gemini://127.0.0.1'), /loop/);
+  assert.match(err('routes:\n  - type: proxy\n    upstream: gemini://[::1]'), /loop/);
+  // other ports or hosts are fine
+  validateRoutes(parseConfigFile('routes:\n  - type: proxy\n    upstream: gemini://localhost:1966\n  - type: proxy\n    upstream: gemini://up.example\n').routes, ctx);
+  validateRoutes(parseConfigFile('routes:\n  - host: OTHER.org\n  - path: /administrator\n').routes, ctx);
+});
+test('precedence: env over file over default', () => {
+  const file = { domains: ['f.org'], port: 2000, language: 'es', public_dir: 'fp', proxy_protocol: true, proxy_trusted_sources: ['10.0.0.1'] };
+  const none = mergeServerSettings({}, undefined);
+  assert.deepEqual([none.allowedDomains, none.port, none.lang, none.publicDir, none.proxyEnabled, none.proxyTrustedRaw], [['localhost'], 1965, 'en', 'public', false, undefined]);
+  const f = mergeServerSettings({}, file);
+  assert.deepEqual([f.allowedDomains, f.port, f.lang, f.publicDir, f.proxyEnabled, f.proxyTrustedRaw], [['f.org'], 2000, 'es', 'fp', true, '10.0.0.1']);
+  const e = mergeServerSettings(
+    { DOMAINS: 'a.org, b.org', PORT: '3000', LANGUAGE: 'fr', PUBLIC_DIR: 'ep', PROXY: 'false', PROXY_TRUSTED_SOURCES: '1.2.3.4' },
+    file
+  );
+  assert.deepEqual([e.allowedDomains, e.port, e.lang, e.publicDir, e.proxyEnabled, e.proxyTrustedRaw], [['a.org', 'b.org'], '3000', 'fr', 'ep', false, '1.2.3.4']);
+  assert.equal(mergeServerSettings({ PROXY: 'true' }, {}).proxyEnabled, true);
+  assert.equal(mergeServerSettings({ DOMAINS: '', PORT: '' }, file).port, 2000);
+});
+test('loadConfigFile: missing, directory, oversize, unreadable content', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-cf-'));
+  try {
+    assert.equal(loadConfigFile(path.join(dir, 'nope.yml')), null);
+    assert.equal(loadConfigFile(path.join(dir, 'nope', 'deeper.yml')), null);
+    assert.throws(() => loadConfigFile(dir), /not a regular file/);
+    const big = path.join(dir, 'big.yml');
+    fs.writeFileSync(big, '#'.repeat(MAX_CONFIG_BYTES + 1));
+    assert.throws(() => loadConfigFile(big), /larger than/);
+    const ok = path.join(dir, 'ok.yml');
+    fs.writeFileSync(ok, 'server:\n  language: es\n');
+    assert.equal(loadConfigFile(ok)?.config.server.language, 'es');
+    const secret = path.join(dir, 'secret.yml');
+    fs.writeFileSync(secret, 'server:\n  port: SUPERSECRETVALUE\n');
+    assert.throws(() => loadConfigFile(secret), (e: unknown) => e instanceof ConfigError && /secret\.yml: server\.port/.test(e.message) && !/SUPERSECRET/.test(e.message));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
