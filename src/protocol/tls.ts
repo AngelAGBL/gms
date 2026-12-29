@@ -3,6 +3,7 @@ import fs from 'fs';
 import tls from 'tls';
 import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
+import { ensureTlsPair, TlsGenerateError } from './tls-generate.ts';
 /**
  * TLS options for the Gemini server.
  *
@@ -62,6 +63,24 @@ export function certValidityWarning(validFrom: string | Date, validTo: string | 
   if (Number.isFinite(to) && now.getTime() > to) return `certificate expired on ${new Date(to).toISOString()}`;
   if (Number.isFinite(from) && now.getTime() < from) return `certificate is not valid before ${new Date(from).toISOString()}`;
   return null;
+}
+if (config.tls.legacy) {
+  logger.warn(
+    '⚠  Using server.key/server.crt from the working directory (old default); move them to /etc/gms/certs or set TLS_KEY/TLS_CERT'
+  );
+}
+// Generation happens only here, once, before the first load (never from the reloader).
+try {
+  const made = ensureTlsPair(config.tls.keyPath, config.tls.certPath, config.allowedDomains);
+  if (made.generated) {
+    logger.warn(
+      `⚠  No TLS certificate found: generated a self-signed one (key: ${config.tls.keyPath}, cert: ${config.tls.certPath}, SHA-256 ${made.fingerprint256}, expires ${made.validTo}). Browsers/clients will trust it on first use only; mount your own with TLS_KEY / TLS_CERT.`
+    );
+  }
+} catch (error) {
+  if (!(error instanceof TlsGenerateError)) throw error;
+  console.error(`TLS error: ${error.message}`);
+  process.exit(1);
 }
 // Initial load: a failure here throws and aborts startup, as before (fail closed).
 const initial = loadTlsPair(config.tls.keyPath, config.tls.certPath);

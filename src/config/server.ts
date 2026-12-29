@@ -1,3 +1,4 @@
+import fs from 'fs';
 import net from 'net';
 import { ConfigError, normalizeFingerprint } from './common.ts';
 import { loadConfigFile, type FileConfig } from './file.ts';
@@ -13,6 +14,25 @@ export function parseFingerprints(raw: string | undefined): { valid: string[]; i
     else invalid++;
   }
   return { valid, invalid };
+}
+
+export const DEFAULT_TLS_KEY = '/etc/gms/certs/server.key';
+export const DEFAULT_TLS_CERT = '/etc/gms/certs/server.crt';
+
+/**
+ * Key/cert paths. TLS_KEY/TLS_CERT override each. Legacy bridge: with no TLS_* env, no file at the
+ * new defaults and both `server.key` and `server.crt` in the working directory, those are used.
+ */
+export function resolveTlsPaths(
+  env: Record<string, string | undefined>,
+  exists: (p: string) => boolean = fs.existsSync
+): { keyPath: string; certPath: string; legacy: boolean } {
+  if (!env.TLS_KEY && !env.TLS_CERT) {
+    if (!exists(DEFAULT_TLS_KEY) && !exists(DEFAULT_TLS_CERT) && exists('server.key') && exists('server.crt')) {
+      return { keyPath: 'server.key', certPath: 'server.crt', legacy: true };
+    }
+  }
+  return { keyPath: env.TLS_KEY || DEFAULT_TLS_KEY, certPath: env.TLS_CERT || DEFAULT_TLS_CERT, legacy: false };
 }
 
 export interface TrustedSources {
@@ -214,8 +234,7 @@ export const config = {
     allowRouteFiles: process.env.IMPORT_ALLOW_ROUTE_FILES === 'true',
   },
   tls: {
-    keyPath: process.env.TLS_KEY || 'server.key',
-    certPath: process.env.TLS_CERT || 'server.crt',
+    ...resolveTlsPaths(process.env),
     /** How often the key/cert files are checked for changes (ms). 0 disables reloading. */
     reloadIntervalMs: parseReloadInterval(process.env.TLS_RELOAD_INTERVAL_MS),
   },

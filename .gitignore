@@ -47,3 +47,4 @@ comments.json
 *.crt
 # Local demo data (never commit)
 .demo/
+certs/
