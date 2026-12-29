@@ -70,6 +70,12 @@ test('isShadowedPath', () => {
   for (const p of ['admin', 'admin/x', 'Admin', 'ADMIN/a/b']) assert.equal(mod.isShadowedPath(p), true, p);
   for (const p of ['', 'a/admin', 'administrator', 'admin2/x', 'x']) assert.equal(mod.isShadowedPath(p), false, p);
 });
+test('isShadowedPath with a custom admin path', () => {
+  assert.equal(mod.isShadowedPath('Panel/x', 'panel'), true);
+  assert.equal(mod.isShadowedPath('panel', 'panel'), true);
+  assert.equal(mod.isShadowedPath('admin/x', 'panel'), false);
+  assert.equal(mod.isShadowedPath('panel2/x', 'panel'), false);
+});
 test('splitSafeSegments options (allowReserved, maxDepth)', async () => {
   assert.throws(() => mod.splitSafeSegments('a/+x'), { code: 'FORBIDDEN' });
   assert.deepEqual(mod.splitSafeSegments('a/+x', { allowReserved: true }), ['a', '+x']);

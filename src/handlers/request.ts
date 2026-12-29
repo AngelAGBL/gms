@@ -4,17 +4,19 @@ import { isAllowedDomain } from '../utils/validation.ts';
 import { serveStaticFile } from './static.ts';
 import { serveDynamicRoute } from './dynamic.ts';
 import { handleAdmin } from './admin.ts';
+import { config } from '../config/server.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
 
 /**
- * Hides the id/fingerprint-prefix segment of `admin/do/{udel,uapprove,cdel}/<x>` so it never reaches
- * the info log (the add/remove audit lines are logged separately and carry labels only).
+ * Hides the id/fingerprint-prefix segment of `<adminPath>/do/{udel,uapprove,cdel}/<x>` so it never
+ * reaches the info log (the add/remove audit lines are logged separately and carry labels only).
  */
-export function redactAdminPath(pathname: string): string {
-  return pathname.replace(/^(admin\/do\/(?:udel|uapprove|cdel))\/[^/]*/, '$1/[redacted]');
+export function redactAdminPath(pathname: string, adminPath: string = config.adminPath): string {
+  const escaped = adminPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return pathname.replace(new RegExp(`^(${escaped}/do/(?:udel|uapprove|cdel))/[^/]*`), '$1/[redacted]');
 }
 /**
  * Handles an incoming Gemini protocol request: validates the URL, enforces
@@ -68,15 +70,16 @@ export async function handleRequest(
       return;
     }
 
-    // The admin panel takes priority over any public/admin content. Its queries can
+    // The admin panel takes priority over any public/<ADMIN_PATH> content. Its queries can
     // hold typed input (file contents), so only the path is logged.
     route = '/' + pathname;
-    if (pathname === 'admin' || pathname.startsWith('admin/')) {
+    const panel = config.adminPath;
+    if (pathname === panel || pathname.startsWith(`${panel}/`)) {
       adminPath = true;
       // The statistics page itself never changes the statistics.
-      countable = !(pathname === 'admin/stats' || pathname.startsWith('admin/stats/'));
+      countable = !(pathname === `${panel}/stats` || pathname.startsWith(`${panel}/stats/`));
       // The log viewer is not logged at info (viewing logs must not create log lines).
-      const quiet = pathname === 'admin/logs' || pathname.startsWith('admin/logs/');
+      const quiet = pathname === `${panel}/logs` || pathname.startsWith(`${panel}/logs/`);
       (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${redactAdminPath(pathname)} from ${clientAddress}`);
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
       return;

@@ -207,7 +207,7 @@ export function helpPage(c: Ctx) {
     '',
     t('help_view', host),
     '```',
-    `node scripts/titan-client.ts titan --host ${host} --port ${port} --path /admin/view/dir/file.gmi --file ./file.gmi --cert client.crt --key client.key`,
+    `node scripts/titan-client.ts titan --host ${host} --port ${port} --path ${c.base}/view/dir/file.gmi --file ./file.gmi --cert client.crt --key client.key`,
     '```',
     '',
     t('help_auth'),
@@ -220,7 +220,7 @@ export function helpPage(c: Ctx) {
     '',
     t('help_import'),
     '```',
-    `node scripts/titan-client.ts titan --host ${host} --port ${port} --path /admin/import --file ./site.tar.xz --cert client.crt --key client.key`,
+    `node scripts/titan-client.ts titan --host ${host} --port ${port} --path ${c.base}/import --file ./site.tar.xz --cert client.crt --key client.key`,
     '```',
     ...navLinks(c),
   ]);

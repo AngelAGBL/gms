@@ -32,8 +32,8 @@ const DICT: Record<string, [string, string]> = {
   sec_data: ['Datos', 'Data'],
   shadowed: ['⚠ oculto', '⚠ shadowed'],
   shadow_warn: [
-    'public/admin nunca se sirve; /admin es el panel. Puedes verlo y borrarlo, pero no crear contenido ahí.',
-    'public/admin is never served; /admin is the panel. You can view and delete it, but not create content there.',
+    'public/{admin} nunca se sirve; /{admin} es el panel. Puedes verlo y borrarlo, pero no crear contenido ahí.',
+    'public/{admin} is never served; /{admin} is the panel. You can view and delete it, but not create content there.',
   ],
   view_raw: ['Ver sin procesar', 'View raw'],
   counts: ['{0} directorios, {1} archivos', '{0} directories, {1} files'],
@@ -105,8 +105,8 @@ const DICT: Record<string, [string, string]> = {
     'Titan: max size {0} bytes, total deadline {1} ms',
   ],
   st_auth: [
-    'Acceso a /admin: huellas de certificado {0}. Token de Titan: {1}',
-    '/admin access: certificate fingerprints {0}. Titan token: {1}',
+    'Acceso a /{admin}: huellas de certificado {0}. Token de Titan: {1}',
+    '/{admin} access: certificate fingerprints {0}. Titan token: {1}',
   ],
   st_mongo: ['MongoDB conectado: {0}', 'MongoDB connected: {0}'],
   st_comments: ['Comentarios almacenados: {0}', 'Stored comments: {0}'],
@@ -138,8 +138,8 @@ const DICT: Record<string, [string, string]> = {
   import: ['Importar sitio', 'Import site'],
   imp_title: ['Importar un respaldo tar.xz', 'Import a tar.xz site archive'],
   imp_intro: [
-    'Sube un archivo tar.xz (el mismo formato de /admin/backup) con Titan. Se revisa aquí antes de aplicarlo y antes de cambiar nada se guarda un respaldo automático.',
-    'Upload a tar.xz archive (the same format as /admin/backup) with Titan. It is reviewed here before applying, and an automatic backup is made before anything changes.',
+    'Sube un archivo tar.xz (el mismo formato de /{admin}/backup) con Titan. Se revisa aquí antes de aplicarlo y antes de cambiar nada se guarda un respaldo automático.',
+    'Upload a tar.xz archive (the same format as /{admin}/backup) with Titan. It is reviewed here before applying, and an automatic backup is made before anything changes.',
   ],
   imp_disabled: ['La importación está deshabilitada.', 'Import is disabled.'],
   imp_sec_upload: ['Subir', 'Upload'],
@@ -189,13 +189,13 @@ const DICT: Record<string, [string, string]> = {
   done_iapply: ['Importación aplicada.', 'Import applied.'],
   done_idiscard: ['Archivo descartado.', 'Archive discarded.'],
   help_import: [
-    'Importar: sube un tar.xz con Titan a titan://host/admin/import (solo con certificado de administrador) y revisa y aplica la importación en /admin/import. Solo combina, no borra.',
-    'Import: upload a tar.xz with Titan to titan://host/admin/import (administrator certificate only), then review and apply it at /admin/import. It only merges and never deletes.',
+    'Importar: sube un tar.xz con Titan a titan://host/{admin}/import (solo con certificado de administrador) y revisa y aplica la importación en /{admin}/import. Solo combina, no borra.',
+    'Import: upload a tar.xz with Titan to titan://host/{admin}/import (administrator certificate only), then review and apply it at /{admin}/import. It only merges and never deletes.',
   ],
   stats: ['Estadísticas del servidor', 'Server statistics'],
   stats_intro: [
-    'Gráficas de texto de las peticiones públicas (el panel /admin se cuenta aparte y esta página no se cuenta). Horas y días en UTC.',
-    'Text charts of public requests (the /admin panel is counted apart and this page is not counted). Hours and days are UTC.',
+    'Gráficas de texto de las peticiones públicas (el panel /{admin} se cuenta aparte y esta página no se cuenta). Horas y días en UTC.',
+    'Text charts of public requests (the /{admin} panel is counted apart and this page is not counted). Hours and days are UTC.',
   ],
   stats_sec_period: ['Periodo', 'Period'],
   stats_period_24h: ['Últimas 24 horas', 'Last 24 hours'],
@@ -295,20 +295,20 @@ const DICT: Record<string, [string, string]> = {
   help_cert: ['Con certificado de cliente autorizado:', 'With an authorized client certificate:'],
   help_raw: ['Sin cliente (token en la URL; se verá en el historial del shell):', 'Without a client (token in the URL; it will show in shell history):'],
   help_view: [
-    'Editar la vista cruda: titan://{0}/admin/view/ruta/archivo.gmi guarda public/ruta/archivo.gmi. Solo con certificado de administrador (el token no sirve aquí). Lagrange lo usa en su editor Titan de la página cruda.',
-    'Editing the raw view: titan://{0}/admin/view/path/file.gmi writes public/path/file.gmi. Administrator certificate only (the token is not accepted here). Lagrange uses it in its Titan editor on the raw page.',
+    'Editar la vista cruda: titan://{0}/{admin}/view/ruta/archivo.gmi guarda public/ruta/archivo.gmi. Solo con certificado de administrador (el token no sirve aquí). Lagrange lo usa en su editor Titan de la página cruda.',
+    'Editing the raw view: titan://{0}/{admin}/view/path/file.gmi writes public/path/file.gmi. Administrator certificate only (the token is not accepted here). Lagrange uses it in its Titan editor on the raw page.',
   ],
   help_auth: [
-    'ADMIN_TOKEN solo sirve para Titan; /admin exige un certificado de cliente cuya huella esté en ADMIN_CERT_FINGERPRINTS.',
-    'ADMIN_TOKEN applies to Titan only; /admin requires a client certificate whose fingerprint is in ADMIN_CERT_FINGERPRINTS.',
+    'ADMIN_TOKEN solo sirve para Titan; /{admin} exige un certificado de cliente cuya huella esté en ADMIN_CERT_FINGERPRINTS.',
+    'ADMIN_TOKEN applies to Titan only; /{admin} requires a client certificate whose fingerprint is in ADMIN_CERT_FINGERPRINTS.',
   ],
   help_stats: [
-    'Estadísticas: /admin/stats muestra peticiones, estados, rutas y proceso en gráficas de texto (24h, 7d, 30d).',
-    'Statistics: /admin/stats shows requests, statuses, routes and process data as text charts (24h, 7d, 30d).',
+    'Estadísticas: /{admin}/stats muestra peticiones, estados, rutas y proceso en gráficas de texto (24h, 7d, 30d).',
+    'Statistics: /{admin}/stats shows requests, statuses, routes and process data as text charts (24h, 7d, 30d).',
   ],
   help_backup: [
-    'Respaldo: /admin/backup descarga public/ como tar.xz (incluye los archivos +ruta; omite enlaces simbólicos). Pide confirmación si es grande.',
-    'Backup: /admin/backup downloads public/ as tar.xz (includes +route files; skips symbolic links). It asks for confirmation when large.',
+    'Respaldo: /{admin}/backup descarga public/ como tar.xz (incluye los archivos +ruta; omite enlaces simbólicos). Pide confirmación si es grande.',
+    'Backup: /{admin}/backup downloads public/ as tar.xz (includes +route files; skips symbolic links). It asks for confirmation when large.',
   ],
   help_status: [
     'Respuestas: 30 = éxito (redirige al recurso), 59 = petición inválida o tamaño excedido, 60/61 = sin credenciales / no autorizado, 50 = deshabilitado o ruta no permitida, 40 = fallo temporal, 44 = demasiados intentos.',
@@ -321,5 +321,7 @@ export function t(key: string, ...args: Array<string | number>): string {
   const entry = DICT[key];
   if (!entry) return key;
   const text = config.lang.toLowerCase().startsWith('es') ? entry[0] : entry[1];
-  return text.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)] ?? ''));
+  return text
+    .replaceAll('{admin}', config.adminPath)
+    .replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)] ?? ''));
 }

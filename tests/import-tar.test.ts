@@ -124,6 +124,14 @@ test('classifyImportPath table', () => {
   assert.equal(c('.tmp-titan-x', { allowRoute: true }), 'skip:TEMP');
 });
 
+test('classifyImportPath skips only the configured admin root', () => {
+  const k = (p: string) => {
+    const r = classifyImportPath(p, { allowRoute: false, adminPath: 'panel' });
+    return r.kind === 'ok' ? 'ok' : r.kind === 'skip' ? `skip:${r.reason}` : 'invalid';
+  };
+  assert.equal(k('Panel/x'), 'skip:ADMIN_ROOT');
+  assert.equal(k('admin/x'), 'ok');
+});
 test('computeUnpackedLimit uses the smaller of the cap and the ratio bound', () => {
   const l = { maxUnpackedBytes: 1024 ** 3, maxRatio: 200 };
   assert.deepEqual(computeUnpackedLimit(100, l), { limit: 16 * 1024 ** 2, code: 'RATIO' });

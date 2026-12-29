@@ -104,17 +104,20 @@ export type TitanPathKind = 'plain' | 'view' | 'import' | 'denied';
 const IMPORT_NAME_RE = /^[A-Za-z0-9._-]{1,100}\.tar\.xz$/;
 
 /**
- * Decides what a Titan path means. exactly-cased `admin/view/<path>` edits `public/<path>` (certificate
- * auth only); exactly-cased `admin/import[/<name>.tar.xz]` stages a site archive (certificate only);
- * any other path under `admin` (case-insensitive) is denied so Titan can never
+ * Decides what a Titan path means. exactly-cased `<adminPath>/view/<path>` edits `public/<path>` (certificate
+ * auth only); exactly-cased `<adminPath>/import[/<name>.tar.xz]` stages a site archive (certificate only);
+ * any other path under the admin prefix (case-insensitive) is denied so Titan can never
  * write into the panel namespace; everything else is a plain upload.
  */
-export function classifyTitanPath(rel: string): { kind: TitanPathKind; rel: string } {
+export function classifyTitanPath(
+  rel: string,
+  adminPath: string = config.adminPath
+): { kind: TitanPathKind; rel: string } {
   const parts = rel.split('/');
-  if (parts[0].toLowerCase() !== 'admin') return { kind: 'plain', rel };
-  if (parts[0] === 'admin' && parts[1] === 'view' && parts.length > 2) return { kind: 'view', rel: parts.slice(2).join('/') };
+  if (parts[0].toLowerCase() !== adminPath.toLowerCase()) return { kind: 'plain', rel };
+  if (parts[0] === adminPath && parts[1] === 'view' && parts.length > 2) return { kind: 'view', rel: parts.slice(2).join('/') };
   if (
-    parts[0] === 'admin' &&
+    parts[0] === adminPath &&
     parts[1] === 'import' &&
     (parts.length === 2 || (parts.length === 3 && IMPORT_NAME_RE.test(parts[2])))
   ) {
@@ -149,7 +152,7 @@ export async function handleTitan(
   let done = false;
   let slotHeld = false;
   let pending: UploadTarget | null = null;
-  /** True for `admin/view/...` writes: counted as panel traffic in the statistics. */
+  /** True for `<adminPath>/view/...` writes: counted as panel traffic in the statistics. */
   let adminWrite = false;
   let idleTimer: NodeJS.Timeout | undefined;
   let totalTimer: NodeJS.Timeout | undefined;
@@ -225,7 +228,7 @@ export async function handleTitan(
     // The raw view and the import are panel features: certificate only, the token is never accepted.
     const certOnly = target.kind !== 'plain';
     adminWrite = certOnly;
-    // public/admin is never served, so do not create content there.
+    // public/<ADMIN_PATH> is never served, so do not create content there.
     if (isView && isShadowedPath(target.rel)) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // The raw view is part of the admin panel: it needs the panel enabled and a certificate.
     if (certOnly && !config.adminPanelEnabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
@@ -335,7 +338,7 @@ export async function handleTitan(
       else logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
       recordTitan({ status: StatusCode.REDIRECT_TEMPORARY, bytes: total, address: clientAddress, admin: adminWrite });
       audit(isImport ? 'import-upload' : isView ? 'titan-view-write' : 'titan-upload', isImport ? '-' : rel, auth.method, clientAddress);
-      const where = isImport ? 'admin/import' : isView ? `admin/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
+      const where = isImport ? `${config.adminPath}/import` : isView ? `${config.adminPath}/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
       sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${where}`);
     };
 

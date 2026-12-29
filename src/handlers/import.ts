@@ -75,7 +75,7 @@ async function importPage(c: ImportCtx, input: string): Promise<void> {
     ...c.sec('imp_sec_upload'),
     t('imp_upload_how'),
     '```',
-    `titan://${host}:${config.port}/admin/import`,
+    `titan://${host}:${config.port}/${config.adminPath}/import`,
     '```',
     `* ${t('imp_limits', size(i.maxSize), size(i.maxUnpackedBytes), i.maxEntries, Math.round(i.stageTtlMs / 60000))}`,
     t('imp_merge_note')

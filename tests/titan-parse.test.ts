@@ -66,6 +66,13 @@ test('token is percent-decoded', () => {
   assert.equal(r.request.token, 'a+b/=');
 });
 
+test('classifyTitanPath with a custom admin path', () => {
+  assert.deepEqual(classifyTitanPath('panel/view/a.gmi', 'panel'), { kind: 'view', rel: 'a.gmi' });
+  assert.equal(classifyTitanPath('panel/import', 'panel').kind, 'import');
+  assert.equal(classifyTitanPath('Panel/x', 'panel').kind, 'denied');
+  assert.deepEqual(classifyTitanPath('admin/view/a.gmi', 'panel'), { kind: 'plain', rel: 'admin/view/a.gmi' });
+  assert.equal(classifyTitanPath('admin/import', 'panel').kind, 'plain');
+});
 test('classifyTitanPath', () => {
   assert.deepEqual(classifyTitanPath('a/b.gmi'), { kind: 'plain', rel: 'a/b.gmi' });
   assert.deepEqual(classifyTitanPath('administrator/x'), { kind: 'plain', rel: 'administrator/x' });

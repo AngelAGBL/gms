@@ -40,7 +40,7 @@ function fileErrorReply(socket: tls.TLSSocket, error: unknown) {
 }
 
 /**
- * Handles `/admin` requests.
+ * Handles requests under the admin prefix (ADMIN_PATH, default `admin`).
  *
  * @param pathname Request path without leading slash, still percent-encoded.
  * @param input Raw (percent-encoded) query string, never logged.
@@ -69,7 +69,7 @@ export async function handleAdmin(
     return send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised');
   }
 
-  const ctx: Ctx = { socket, base: '/admin', address: clientAddress, hostname, fingerprint: auth.fingerprint };
+  const ctx: Ctx = { socket, base: `/${config.adminPath}`, address: clientAddress, hostname, fingerprint: auth.fingerprint };
   try {
     await route(ctx, rest, input);
   } catch (error) {

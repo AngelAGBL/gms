@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { TMP_PREFIX } from '../constants.ts';
+import { config } from '../config/server.ts';
 import { MAX_DEPTH, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, splitSafeSegments } from '../utils/safe-path.ts';
 
 const KILL_GRACE_MS = 2000;
@@ -95,7 +96,7 @@ const isRouteName = (n: string) => n.startsWith('+') || /^\.(styles|matchers)\.(
  */
 export function classifyImportPath(
   raw: string,
-  opts: { allowRoute: boolean; isDir?: boolean }
+  opts: { allowRoute: boolean; isDir?: boolean; adminPath?: string }
 ): ImportPathResult {
   if (typeof raw !== 'string' || raw === '') return { kind: 'invalid', reason: 'EMPTY' };
   if (raw.startsWith('/')) return { kind: 'invalid', reason: 'ABSOLUTE' };
@@ -119,7 +120,7 @@ export function classifyImportPath(
   } catch {
     return { kind: 'invalid', reason: 'PATH' };
   }
-  if (segments[0].toLowerCase() === 'admin') return { kind: 'skip', reason: 'ADMIN_ROOT', path: p };
+  if (segments[0].toLowerCase() === (opts.adminPath ?? config.adminPath).toLowerCase()) return { kind: 'skip', reason: 'ADMIN_ROOT', path: p };
   if (segments.some((s) => s.startsWith(TMP_PREFIX))) return { kind: 'skip', reason: 'TEMP', path: p };
   if (!opts.allowRoute && segments.some(isRouteName)) return { kind: 'skip', reason: 'RESERVED_ROUTE', path: p };
   return { kind: 'ok', path: p, segments };

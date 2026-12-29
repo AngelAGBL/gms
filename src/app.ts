@@ -88,7 +88,7 @@ if (config.proxyEnabled && !config.proxyTrustedSources) {
   logger.warn('⚠  PROXY=true without PROXY_TRUSTED_SOURCES: any client can forge its address with a PROXY header');
 }
 logger.info(
-  `/admin: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
+  `/${config.adminPath}: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
     config.adminFingerprints.length
   }). Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
     config.adminToken ? 'yes' : 'no'
@@ -96,8 +96,8 @@ logger.info(
 );
 if (!config.adminPanelEnabled) {
   logger.warn(
-    `⚠  /admin is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
-      config.adminToken ? ' (ADMIN_TOKEN applies to Titan only and never opens /admin)' : ''
+    `⚠  /${config.adminPath} is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
+      config.adminToken ? ' (ADMIN_TOKEN applies to Titan only and never opens /${config.adminPath})' : ''
     }`
   );
 }

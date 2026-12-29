@@ -85,7 +85,11 @@ export async function startServer(env: Record<string, string>, tmpRoot: string, 
         resolve();
       }
     }, 50);
-    proc.once('exit', () => reject(new Error(`server exited early:\n${out}`)));
+    proc.once('exit', () => {
+      clearTimeout(t);
+      clearInterval(iv);
+      reject(new Error(`server exited early:\n${out}`));
+    });
   });
   return {
     port, pub, root, proc, output: () => out,

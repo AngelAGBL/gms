@@ -38,11 +38,11 @@ export function isReservedPart(part: string): boolean {
 }
 
 /**
- * True when `rel` lives under a root `admin` entry (any case). `/admin` is the panel, so such
- * content is never served.
+ * True when `rel` lives under a root entry named like the admin prefix (any case). That prefix
+ * (ADMIN_PATH, default `admin`) is the panel, so such content is never served.
  */
-export function isShadowedPath(rel: string): boolean {
-  return rel.split('/')[0].toLowerCase() === 'admin';
+export function isShadowedPath(rel: string, adminPath: string = config.adminPath): boolean {
+  return rel.split('/')[0].toLowerCase() === adminPath.toLowerCase();
 }
 export interface ResolveOptions {
   /** Fail with BAD_PATH if the final path does not exist. */

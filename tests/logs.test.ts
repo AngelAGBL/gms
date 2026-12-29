@@ -173,4 +173,10 @@ describe('admin request logging', () => {
     assert.equal(redactAdminPath('admin/do/cdel/0123456789abcdef01234567'), 'admin/do/cdel/[redacted]');
     assert.equal(redactAdminPath('admin/do/rm/docs/a.gmi'), 'admin/do/rm/docs/a.gmi');
   });
+  test('redaction follows a custom admin path', async () => {
+    const { redactAdminPath } = await import('../src/handlers/request.ts');
+    assert.equal(redactAdminPath('panel/do/udel/abc', 'panel'), 'panel/do/udel/[redacted]');
+    assert.equal(redactAdminPath('admin/do/udel/abc', 'panel'), 'admin/do/udel/abc');
+    assert.equal(redactAdminPath('a-b/do/cdel/abc', 'a-b'), 'a-b/do/cdel/[redacted]');
+  });
 });
