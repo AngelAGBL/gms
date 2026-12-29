@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { PROXY_V2_SIGNATURE } from '../constants.ts';
 import type { ProxyInfo } from '../types.ts';
 
@@ -72,4 +73,72 @@ export function parseProxyV2Header(buffer: Buffer): {
   }
 
   return { info, headerLength };
+}
+export interface ProxyHeaderAddresses {
+  /** Real client address (any string; non-IP values produce an UNKNOWN/LOCAL header). */
+  src: string;
+  dst: string;
+  srcPort: number;
+  dstPort: number;
+}
+const normalizeIp = (addr: string): { family: 4 | 6; addr: string } | null => {
+  const a = addr.split('%')[0].replace(/^::ffff:/i, '');
+  if (net.isIPv4(a)) return { family: 4, addr: a };
+  if (net.isIPv6(a)) return { family: 6, addr: a };
+  return null;
+};
+/** Resolves both ends to one common family (an IPv4 address is mapped when the other end is IPv6). */
+function resolveEnds(h: ProxyHeaderAddresses): { family: 4 | 6; src: string; dst: string } | null {
+  const s = normalizeIp(h.src);
+  const d = normalizeIp(h.dst);
+  if (!s || !d) return null;
+  if (s.family === d.family) return { family: s.family, src: s.addr, dst: d.addr };
+  const map = (x: { family: 4 | 6; addr: string }) => (x.family === 6 ? x.addr : `::ffff:${x.addr}`);
+  return { family: 6, src: map(s), dst: map(d) };
+}
+const port16 = (n: number): number => (Number.isInteger(n) && n >= 0 && n <= 65535 ? n : 0);
+/** Builds a PROXY protocol v1 header line (`PROXY UNKNOWN` when an address is not an IP). */
+export function buildProxyV1Header(h: ProxyHeaderAddresses): Buffer {
+  const ends = resolveEnds(h);
+  if (!ends) return Buffer.from('PROXY UNKNOWN\r\n', 'latin1');
+  const proto = ends.family === 4 ? 'TCP4' : 'TCP6';
+  return Buffer.from(`PROXY ${proto} ${ends.src} ${ends.dst} ${port16(h.srcPort)} ${port16(h.dstPort)}\r\n`, 'latin1');
+}
+const ipBytes = (addr: string, family: 4 | 6): Buffer => {
+  if (family === 4) return Buffer.from(addr.split('.').map(Number));
+  // Expand IPv6 (with `::` and an optional dotted tail) to 16 bytes.
+  let a = addr;
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(a);
+  if (tail) {
+    const b = tail[1].split('.').map(Number);
+    a = a.slice(0, a.length - tail[1].length) + ((b[0] << 8) | b[1]).toString(16) + ':' + ((b[2] << 8) | b[3]).toString(16);
+  }
+  const [head, rest] = a.split('::');
+  const h = head ? head.split(':') : [];
+  const r = rest === undefined ? [] : rest ? rest.split(':') : [];
+  const groups = rest === undefined ? h : [...h, ...Array(8 - h.length - r.length).fill('0'), ...r];
+  const out = Buffer.alloc(16);
+  groups.forEach((g, i) => out.writeUInt16BE(parseInt(g, 16), i * 2));
+  return out;
+};
+/** Builds a PROXY protocol v2 header (a LOCAL header when an address is not an IP). */
+export function buildProxyV2Header(h: ProxyHeaderAddresses): Buffer {
+  const ends = resolveEnds(h);
+  if (!ends) {
+    const local = Buffer.alloc(16);
+    PROXY_V2_SIGNATURE.copy(local, 0);
+    local[12] = 0x20; // version 2, LOCAL
+    return local;
+  }
+  const addrLen = ends.family === 4 ? 4 : 16;
+  const header = Buffer.alloc(16 + addrLen * 2 + 4);
+  PROXY_V2_SIGNATURE.copy(header, 0);
+  header[12] = 0x21; // version 2, PROXY
+  header[13] = ends.family === 4 ? 0x11 : 0x21; // TCP over IPv4 / IPv6
+  header.writeUInt16BE(addrLen * 2 + 4, 14);
+  ipBytes(ends.src, ends.family).copy(header, 16);
+  ipBytes(ends.dst, ends.family).copy(header, 16 + addrLen);
+  header.writeUInt16BE(port16(h.srcPort), 16 + addrLen * 2);
+  header.writeUInt16BE(port16(h.dstPort), 18 + addrLen * 2);
+  return header;
 }
