@@ -3,21 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
 import { PUBLIC_ROOT } from '../utils/safe-path.ts';
+import { statTimes, listDir, toRel, type Io } from './render.ts';
 import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
 
 
-/** Resolves a (possibly leading-slash) URL path to an absolute file path. */
-const resolvePublicPath = (url: string): string =>
-  path.resolve(PUBLIC_ROOT, url.startsWith('/') ? url.slice(1) : url);
-
-/** Stats a path synchronously, returning null on any error (like `existsSync` being false). */
-const statOrNull = (p: string): fs.Stats | null => {
-  try {
-    return fs.statSync(p);
-  } catch {
-    return null;
-  }
-};
 const splitStyles = (styles: string): string[] => styles.split(' ').map((s) => s.trim());
 
 /**
@@ -58,21 +47,18 @@ export function registerHandlebarsHelpers(): void {
    * {{{sortLinks "/doc.gmi,Doc" "/page.gmi,Page"}}}
    */
   Handlebars.registerHelper('sortLinks', function (...args: any[]) {
+    const options = args[args.length - 1];
+    const io: Io | undefined = options?.data?.io;
     const inputs = args.slice(0, -1); // Drop the Handlebars options object.
-    if (inputs.length === 0) return '';
-
+    if (!io || inputs.length === 0) return '';
     try {
       const links = [];
       for (const pair of inputs) {
-        const [url, name] = pair.split(',').map((s: string) => s.trim());
+        const [url, name] = String(pair).split(',').map((s: string) => s.trim());
         if (!url || !name) continue;
-
-        const filePath = resolvePublicPath(url);
-        const st = statOrNull(filePath);
-        const time = st ? st.mtime : new Date(0);
-        links.push({ url, name, time });
+        const st = io.get(`stat:${toRel(url)}`, () => statTimes(url));
+        links.push({ url, name, time: st ? st.mtime : new Date(0) });
       }
-
       return new Handlebars.SafeString(renderSortedLinks(links));
     } catch (error) {
       logger.error(`Error in sortLinks helper: ${error}`);
@@ -87,36 +73,33 @@ export function registerHandlebarsHelpers(): void {
    * @param directory   Directory path relative to public/.
    * @param currentFile Optional file to exclude from the listing.
    */
-  Handlebars.registerHelper(
-    'listGmiFiles',
-    function (directory: string, currentFile?: string) {
-      try {
-        const dirPath = path.resolve(PUBLIC_ROOT, directory);
-        if (!statOrNull(dirPath)?.isDirectory()) return '';
-
-        const isExcluded = (file: string): boolean => {
-          if (file === 'index.gmi') return true;
-          if (!currentFile) return false;
-          const filePath = path.join(directory, file);
-          return filePath === currentFile || file === currentFile;
-        };
-
-        const links = fs
-          .readdirSync(dirPath)
-          .filter((file) => file.endsWith('.gmi') && !isExcluded(file))
-          .map((file) => ({
-            url: '/' + path.join(directory, file).replace(/\\/g, '/'),
-            name: file.replace(/\.gmi$/, ''),
-            time: fs.statSync(path.join(dirPath, file)).birthtime,
-          }));
-
-        return new Handlebars.SafeString(renderSortedLinks(links));
-      } catch (error) {
-        logger.error(`Error listing .gmi files from ${directory}: ${error}`);
-        return '';
-      }
+  Handlebars.registerHelper('listGmiFiles', function (directory: string, ...rest: any[]) {
+    const options = rest[rest.length - 1];
+    const io: Io | undefined = options?.data?.io;
+    const currentFile = typeof rest[0] === 'string' ? rest[0] : undefined;
+    if (!io || typeof directory !== 'string') return '';
+    try {
+      const dir = toRel(directory);
+      const entries = io.get(`dir:${dir}`, () => listDir(dir));
+      if (!entries) return '';
+      const isExcluded = (file: string): boolean => {
+        if (file === 'index.gmi') return true;
+        if (!currentFile) return false;
+        return path.join(directory, file) === currentFile || file === currentFile;
+      };
+      const links = entries
+        .filter((e) => e.name.endsWith('.gmi') && !isExcluded(e.name))
+        .map((e) => ({
+          url: '/' + path.join(directory, e.name).replace(/\\/g, '/'),
+          name: e.name.replace(/\.gmi$/, ''),
+          time: e.birthtime,
+        }));
+      return new Handlebars.SafeString(renderSortedLinks(links));
+    } catch (error) {
+      logger.error(`Error listing .gmi files from ${directory}: ${error}`);
+      return '';
     }
-  );
+  });
 }
 
 /** Candidate filenames for the developer-defined helpers module. */

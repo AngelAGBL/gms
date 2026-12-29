@@ -1,0 +1,155 @@
+/**
+ * Multi-pass template rendering with asynchronous prefetch.
+ *
+ * Handlebars helpers must be synchronous, but helpers such as `sortLinks` and
+ * `listGmiFiles` need filesystem data. Calling `fs.statSync`/`readdirSync` inside
+ * a helper would block the event loop (and every other connection) on each
+ * request. Instead, every render gets an `io` store in the Handlebars data frame:
+ * a helper asks `io.get(key, loader)`. If the value is already resolved it is
+ * returned; otherwise the loader is recorded as pending and the helper returns
+ * `undefined` (rendered as empty). After each pass the pending loaders are awaited
+ * with the async `fs/promises` API and the template is rendered again, until a
+ * pass leaves nothing pending or MAX_PASSES is reached.
+ *
+ * A template without I/O helpers renders exactly once. Helpers have no side
+ * effects, so repeated passes are safe. Rejected alternatives: scanning the
+ * template source for literal helper arguments (misses dynamic arguments) and a
+ * TTL/mtime cache (the first request after a change still needs sync I/O or
+ * serves stale output, and needs invalidation).
+ *
+ * Bounds: at most MAX_IO_OPS distinct operations per render, directory listings
+ * read at most MAX_DIR_ENTRIES entries. All paths go through `resolveSafePath`
+ * (no traversal, symlinks or reserved names, nothing outside public/).
+ */
+import fs from 'fs/promises';
+import path from 'path';
+import Handlebars from 'handlebars';
+import logger from '../config/logger.ts';
+import { resolveSafePath, isReservedPart } from '../utils/safe-path.ts';
+
+export const MAX_INCLUDE_DEPTH = 4;
+export const MAX_PASSES = MAX_INCLUDE_DEPTH + 2;
+export const MAX_IO_OPS = 64;
+export const MAX_DIR_ENTRIES = 1000;
+export const TEMPLATE_CACHE_MAX = 256;
+
+export interface FileTimes {
+  mtime: Date;
+  birthtime: Date;
+}
+export interface DirEntry extends FileTimes {
+  name: string;
+}
+
+export interface Io {
+  /** Returns the resolved value for `key`, or undefined while it is pending (or over the cap). */
+  get<T>(key: string, loader: () => Promise<T>): T | undefined;
+  /** True when loaders were requested that have not been awaited yet. */
+  hasPending(): boolean;
+  /** Awaits every pending loader. Loader failures resolve to null. */
+  settle(): Promise<void>;
+}
+
+export function createIo(maxOps = MAX_IO_OPS): Io {
+  const resolved = new Map<string, unknown>();
+  const pending = new Map<string, () => Promise<unknown>>();
+  let warned = false;
+  return {
+    get<T>(key: string, loader: () => Promise<T>): T | undefined {
+      if (resolved.has(key)) return resolved.get(key) as T;
+      if (pending.has(key)) return undefined;
+      if (resolved.size + pending.size >= maxOps) {
+        if (!warned) {
+          warned = true;
+          logger.warn(`Template exceeded ${maxOps} I/O operations in one render; extra operations ignored`);
+        }
+        return undefined;
+      }
+      pending.set(key, loader);
+      return undefined;
+    },
+    hasPending: () => pending.size > 0,
+    async settle() {
+      const batch = [...pending];
+      pending.clear();
+      await Promise.all(
+        batch.map(async ([key, loader]) => {
+          try {
+            resolved.set(key, await loader());
+          } catch {
+            resolved.set(key, null);
+          }
+        })
+      );
+    },
+  };
+}
+
+/** Strips leading and trailing slashes so URL-style paths become safe-path input. */
+export const toRel = (p: string): string => p.replace(/^\/+/, '').replace(/\/+$/, '');
+
+/** mtime/birthtime of a file or directory under public/, or null if rejected or missing. */
+export async function statTimes(rel: string): Promise<FileTimes | null> {
+  try {
+    const { full } = await resolveSafePath(toRel(rel), { mustExist: true });
+    const st = await fs.lstat(full);
+    return { mtime: st.mtime, birthtime: st.birthtime };
+  } catch {
+    return null;
+  }
+}
+
+/** Regular, non-reserved, non-symlink files of a directory (at most MAX_DIR_ENTRIES), or null. */
+export async function listDir(rel: string): Promise<DirEntry[] | null> {
+  try {
+    const { full } = await resolveSafePath(toRel(rel), { mustExist: true });
+    if (!(await fs.lstat(full)).isDirectory()) return null;
+    const names = (await fs.readdir(full)).sort().slice(0, MAX_DIR_ENTRIES);
+    const entries = await Promise.all(
+      names.map(async (name): Promise<DirEntry | null> => {
+        if (isReservedPart(name)) return null;
+        try {
+          const st = await fs.lstat(path.join(full, name));
+          if (st.isSymbolicLink() || !st.isFile()) return null;
+          return { name, mtime: st.mtime, birthtime: st.birthtime };
+        } catch {
+          return null;
+        }
+      })
+    );
+    return entries.filter((e): e is DirEntry => e !== null);
+  } catch {
+    return null;
+  }
+}
+
+/** Compiled templates keyed by `cacheKey`; reused only while the source is unchanged. */
+const templateCache = new Map<string, { src: string; fn: HandlebarsTemplateDelegate }>();
+
+/**
+ * Renders `src` with `data`, resolving helper I/O across up to MAX_PASSES passes.
+ * Throws on compile/render errors (the caller decides the fallback).
+ */
+export async function renderTemplate(
+  cacheKey: string,
+  src: string,
+  data: Record<string, unknown>,
+  io: Io = createIo()
+): Promise<string> {
+  let entry = templateCache.get(cacheKey);
+  const cached = entry?.src === src;
+  if (!entry || !cached) entry = { src, fn: Handlebars.compile(src) };
+  let out = '';
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    out = entry.fn(data, { data: { root: data, io, depth: 0 } });
+    if (!io.hasPending()) break;
+    await io.settle();
+    if (pass === MAX_PASSES - 1) out = entry.fn(data, { data: { root: data, io, depth: 0 } });
+  }
+  // Handlebars compiles lazily: only cache a template once a render succeeded.
+  if (!cached) {
+    if (templateCache.size >= TEMPLATE_CACHE_MAX) templateCache.clear();
+    templateCache.set(cacheKey, entry);
+  }
+  return out;
+}

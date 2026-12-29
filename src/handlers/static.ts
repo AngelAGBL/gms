@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
-import Handlebars from 'handlebars';
 import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
 import { getMimeType } from '../utils/mime.ts';
 import { detectCharset } from '../utils/charset.ts';
 import { getClientCertificate } from '../utils/certificate.ts';
+import { renderTemplate } from '../templates/render.ts';
 import { registerHandlebarsHelpers } from '../templates/handlebars.ts';
 import { getComments, addComment, formatComments } from '../services/comments.ts';
 import { PUBLIC_ROOT } from '../utils/safe-path.ts';
@@ -123,9 +123,6 @@ async function handleCommentInteraction(
   return true;
 }
 
-/** Compiled templates keyed by file path; reused only while the source is unchanged. */
-const TEMPLATE_CACHE_MAX = 256;
-const templateCache = new Map<string, { src: string; fn: HandlebarsTemplateDelegate }>();
 /**
  * Renders file content, processing it as a Handlebars template for `.gmi`/`.hbs`
  * files and injecting comments when the page opts in.
@@ -145,20 +142,12 @@ async function renderContent(
     commentsHtml = formatComments(await getComments(pathname));
   }
   try {
-    let entry = templateCache.get(fullPath);
-    const cached = entry?.src === contentStr;
-    if (!entry || !cached) entry = { src: contentStr, fn: Handlebars.compile(contentStr) };
     const now = new Date();
-    const out = entry.fn({
+    const out = await renderTemplate(fullPath, contentStr, {
       date: now.toISOString(),
       year: now.getFullYear(),
       comments: commentsHtml,
     });
-    // Handlebars compiles lazily: only cache a template once a call succeeded.
-    if (!cached) {
-      if (templateCache.size >= TEMPLATE_CACHE_MAX) templateCache.clear();
-      templateCache.set(fullPath, entry);
-    }
     return out;
   } catch (error) {
     logger.error(`Handlebars compilation error in ${fullPath}: ${error}`);

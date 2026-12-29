@@ -31,6 +31,9 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     w('links/a.gmi', 'a');
     w('links/b.gmi', 'b');
     w('list.gmi', '{{{sortLinks "/links/a.gmi,A" "/missing.gmi,M"}}}\n{{{listGmiFiles "links"}}}\n{{{listGmiFiles "nope"}}}');
+    w('links/+hidden.gmi', 'h');
+    fs.symlinkSync(path.join(srv.pub, 'links', 'a.gmi'), path.join(srv.pub, 'links', 'sym.gmi'));
+    w('list2.gmi', '{{{listGmiFiles "links"}}}');
     w('users/[id]/+index.ts', 'export default (ctx: any) => `id=${ctx.params.id}`;');
     w('docs/+[...rest].ts', 'export default (ctx: any) => `rest=${ctx.params.rest}`;');
     w('+hello.js', 'export default () => "hello one";');
@@ -64,6 +67,12 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     assert.match(r.body, /=> \/missing\.gmi M \(Thu Jan 01 1970\)/);
     assert.match(r.body, /=> \/links\/a\.gmi a \(/);
     assert.match(r.body, /=> \/links\/b\.gmi b \(/);
+  });
+  test('listings skip reserved files and symlinks', async () => {
+    const r = await get('/list2.gmi');
+    assert.equal(r.status, 20);
+    assert.doesNotMatch(r.body, /hidden|sym/);
+    assert.match(r.body, /=> \/links\/a\.gmi a \(/);
   });
   test('dynamic routes', async () => {
     assert.equal((await get('/users/42/')).body, 'id=42');
