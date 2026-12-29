@@ -104,15 +104,22 @@ export async function statTimes(rel: string): Promise<FileTimes | null> {
   }
 }
 
-/** Regular, non-reserved, non-symlink files of a directory (at most MAX_DIR_ENTRIES), or null. */
-export async function listDir(rel: string): Promise<DirEntry[] | null> {
+/**
+ * Regular, non-reserved, non-symlink files of a directory (at most MAX_DIR_ENTRIES), or null.
+ * With `suffix`, only names ending in it are considered, and only those are `lstat`ed.
+ */
+export async function listDir(rel: string, suffix = ''): Promise<DirEntry[] | null> {
   try {
     const { full } = await resolveSafePath(toRel(rel), { mustExist: true });
     if (!(await fs.lstat(full)).isDirectory()) return null;
-    const names = (await fs.readdir(full)).sort().slice(0, MAX_DIR_ENTRIES);
+    const dirents = await fs.readdir(full, { withFileTypes: true });
+    const names = dirents
+      .filter((d) => d.isFile() && !isReservedPart(d.name) && d.name.endsWith(suffix))
+      .map((d) => d.name)
+      .sort()
+      .slice(0, MAX_DIR_ENTRIES);
     const entries = await Promise.all(
       names.map(async (name): Promise<DirEntry | null> => {
-        if (isReservedPart(name)) return null;
         try {
           const st = await fs.lstat(path.join(full, name));
           if (st.isSymbolicLink() || !st.isFile()) return null;
@@ -127,7 +134,6 @@ export async function listDir(rel: string): Promise<DirEntry[] | null> {
     return null;
   }
 }
-
 /** Reads a `.gmi`/`.hbs` fragment (at most MAX_INCLUDE_BYTES, utf-8) under public/, or null. */
 export async function loadFragment(rel: string): Promise<string | null> {
   try {
@@ -151,7 +157,7 @@ export interface FeedEntry {
 /** Newest-first `.gmi` files of a directory (index.gmi excluded) with their titles, or null. */
 export async function loadFeed(rel: string, limit: number): Promise<FeedEntry[] | null> {
   const dir = toRel(rel);
-  const entries = await listDir(dir);
+  const entries = await listDir(dir, '.gmi');
   if (!entries) return null;
   const picked = entries
     .filter((e) => e.name.endsWith('.gmi') && e.name !== 'index.gmi')

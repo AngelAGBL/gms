@@ -61,6 +61,11 @@ test('helpers', () => {
   assert.equal(mod.sanitizeLabel('a\r\nb'), 'a  b');
   assert.equal(mod.sanitizeLabel('a\u202Eb'), 'a b');
 });
+test('escapeLinkTarget', () => {
+  assert.equal(mod.escapeLinkTarget('plain-name_1.gmi'), 'plain-name_1.gmi');
+  assert.equal(mod.escapeLinkTarget('ü ñ.gmi'), 'ü%20ñ.gmi');
+  assert.equal(mod.escapeLinkTarget('a b\t%\n\u2028c'), 'a%20b%09%25%0A%E2%80%A8c');
+});
 test('isShadowedPath', () => {
   for (const p of ['admin', 'admin/x', 'Admin', 'ADMIN/a/b']) assert.equal(mod.isShadowedPath(p), true, p);
   for (const p of ['', 'a/admin', 'administrator', 'admin2/x', 'x']) assert.equal(mod.isShadowedPath(p), false, p);

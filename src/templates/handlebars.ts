@@ -2,7 +2,7 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
-import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
+import { PUBLIC_ROOT, sanitizeLabel, escapeLinkTarget } from '../utils/safe-path.ts';
 import {
   statTimes,
   listDir,
@@ -109,14 +109,14 @@ export function registerHandlebarsHelpers(): void {
     const depth: number = options.data.depth ?? 0;
     const counter: { count: number } | undefined = options.data.includes;
     if (depth >= MAX_INCLUDE_DEPTH || !counter || counter.count >= MAX_INCLUDES) {
-      logger.warn(`include skipped (depth or count limit): ${file.slice(0, 200)}`);
+      logger.warn(`include skipped (depth or count limit): ${sanitizeLabel(file.slice(0, 200))}`);
       return '';
     }
     const rel = toRel(file);
     const src = io.get(`frag:${rel}`, () => loadFragment(rel));
     if (src === undefined) return '';
     if (src === null) {
-      logger.warn(`include failed: ${file.slice(0, 200)}`);
+      logger.warn(`include failed: ${sanitizeLabel(file.slice(0, 200))}`);
       return '';
     }
     counter.count++;
@@ -126,7 +126,7 @@ export function registerHandlebarsHelpers(): void {
       const frame = { ...options.data, depth: depth + 1 };
       return new Handlebars.SafeString(fn(ctx, { data: frame }));
     } catch (error) {
-      logger.warn(`include failed: ${file.slice(0, 200)}`);
+      logger.warn(`include failed: ${sanitizeLabel(file.slice(0, 200))}`);
       return '';
     }
   });
@@ -145,7 +145,7 @@ export function registerHandlebarsHelpers(): void {
     const entries = io.get(`feed:${dir}:${limit}`, () => loadFeed(dir, limit));
     if (!entries) return '';
     return new Handlebars.SafeString(
-      entries.map((e) => `=> ${dir ? `/${dir}` : ''}/${e.name} ${e.mtime.toISOString().slice(0, 10)} ${e.title}`).join('\n')
+      entries.map((e) => `=> ${dir ? `/${dir.split('/').map(escapeLinkTarget).join('/')}` : ''}/${escapeLinkTarget(e.name)} ${e.mtime.toISOString().slice(0, 10)} ${e.title}`).join('\n')
     );
   });
 
@@ -207,7 +207,7 @@ export function registerHandlebarsHelpers(): void {
     if (!io || typeof directory !== 'string') return '';
     try {
       const dir = toRel(directory);
-      const entries = io.get(`dir:${dir}`, () => listDir(dir));
+      const entries = io.get(`dir:${dir}:.gmi`, () => listDir(dir, '.gmi'));
       if (!entries) return '';
       const isExcluded = (file: string): boolean => {
         if (file === 'index.gmi') return true;
@@ -217,8 +217,8 @@ export function registerHandlebarsHelpers(): void {
       const links = entries
         .filter((e) => e.name.endsWith('.gmi') && !isExcluded(e.name))
         .map((e) => ({
-          url: '/' + path.join(directory, e.name).replace(/\\/g, '/'),
-          name: e.name.replace(/\.gmi$/, ''),
+          url: '/' + path.join(directory, e.name).replace(/\\/g, '/').split('/').map(escapeLinkTarget).join('/'),
+          name: sanitizeLabel(e.name.replace(/\.gmi$/, '')),
           time: e.birthtime,
         }));
       return new Handlebars.SafeString(renderSortedLinks(links));

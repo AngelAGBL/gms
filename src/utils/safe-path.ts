@@ -147,3 +147,10 @@ export function encodePathForUrl(rel: string): string {
 export function sanitizeLabel(text: string): string {
   return text.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ').trim();
 }
+/**
+ * Makes a file or directory name safe inside the URL part of a `=>` link line: percent-encodes
+ * whitespace, control characters, line/paragraph separators and `%`. Other characters are kept.
+ */
+export function escapeLinkTarget(text: string): string {
+  return text.replace(/[\s\u0000-\u001F\u007F-\u009F\u2028\u2029%]/g, (c) => encodeURIComponent(c));
+}

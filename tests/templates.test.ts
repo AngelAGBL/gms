@@ -1,4 +1,4 @@
-import { test, after } from 'node:test';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -231,6 +231,21 @@ test('edits to an included fragment show on the next render', async () => {
   w('inc/edit.gmi', 'two');
   assert.equal(await inc('inc/edit.gmi'), 'two');
 });
+test('include stops after 32 includes per render', async () => {
+  w('inc/one.gmi', 'x');
+  const out = await tpl('{{{include "inc/one.gmi"}}}'.repeat(40));
+  assert.equal(out, 'x'.repeat(32));
+});
+test('include logs sanitized paths', async () => {
+  const warn = mock.method(logger, 'warn', () => {});
+  try {
+    await inc('a\nb\u001b[31m.gmi');
+    assert.ok(warn.mock.calls.length > 0);
+    for (const c of warn.mock.calls) assert.doesNotMatch(String(c.arguments[0]), /[\u0000-\u001F\u007F]/);
+  } finally {
+    warn.mock.restore();
+  }
+});
 fs.mkdirSync(path.join(pub, 'blog', 'deep'), { recursive: true });
 const wb = (name: string, data: string, d: string) => {
   w(`blog/${name}`, data);
@@ -274,4 +289,18 @@ test('feed truncates at 200 entries', async () => {
   fs.mkdirSync(path.join(pub, 'many'));
   for (let i = 0; i < 205; i++) w(`many/p${i}.gmi`, `# P${i}`);
   assert.equal((await tpl('{{{feed "many" limit=500}}}')).split('\n').length, 200);
+});
+test('feed and listGmiFiles escape file names in link lines', async () => {
+  fs.mkdirSync(path.join(pub, 'esc'));
+  w('esc/my post.gmi', '# Spaced');
+  w('esc/50%\tx.gmi', '# Pct');
+  w('esc/plain.gmi', '# Plain');
+  for (const out of [await tpl('{{{feed "esc"}}}'), await tpl('{{{listGmiFiles "esc"}}}')]) {
+    const lines = out.split('\n');
+    assert.equal(lines.length, 3);
+    for (const l of lines) assert.match(l, /^=> \/esc\/\S+ \S/, l);
+    assert.ok(lines.some((l) => l.startsWith('=> /esc/my%20post.gmi ')));
+    assert.ok(lines.some((l) => l.startsWith('=> /esc/50%25%09x.gmi ')));
+    assert.ok(lines.some((l) => l.startsWith('=> /esc/plain.gmi ')));
+  }
 });
