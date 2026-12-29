@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 
 const { BackupError, backupName, isBackupBusy, isBackupName, startBackup, walkSite } = await import('../src/services/backup.ts');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-bk-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-bk-'));
 const root = path.join(tmp, 'public');
 const outside = path.join(tmp, 'outside');
 fs.mkdirSync(path.join(root, 'dir', 'sub'), { recursive: true });

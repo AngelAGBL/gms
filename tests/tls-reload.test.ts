@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { haveOpenssl, makeCert } from './helpers.ts';
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-tlsu-'));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-tlsu-'));
 const skip = haveOpenssl() ? false : 'openssl not available';
 const initial = skip ? null : makeCert(dir, 'initial');
 if (initial) {

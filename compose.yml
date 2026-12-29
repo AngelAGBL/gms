@@ -10,7 +10,7 @@ services:
   gemini:
     build:
       context: .
-    image: gframew
+    image: gms
     restart: unless-stopped
     depends_on:
       - mongo

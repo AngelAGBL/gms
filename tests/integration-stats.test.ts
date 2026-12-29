@@ -10,7 +10,7 @@ const TOKEN = 'integration-stats-token-0123456789';
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`stats integration (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-ist-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-ist-'));
     let srv: Server;
     let rootCert: Cert, strangerCert: Cert;
     const cert = (c: Cert) => ({ cert: fs.readFileSync(c.cert), key: fs.readFileSync(c.key) });

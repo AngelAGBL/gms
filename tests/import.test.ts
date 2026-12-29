@@ -22,7 +22,7 @@ import {
   type FsOps,
 } from '../src/services/import.ts';
 import * as T from './tar-builder.ts';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-import-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-import-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const realOps: FsOps = { ...env.fsOps };
 let n = 0;

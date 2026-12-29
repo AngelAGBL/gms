@@ -69,7 +69,7 @@ async function bigArchive(file: string, n: number): Promise<void> {
 }
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`import integration (${mode} mode)`, { skip: skip || (haveTools ? false : 'tar, xz or pgrep missing') }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-iimp-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-iimp-'));
     let main: Server, route: Server, small: Server, ttl: Server, off: Server, source: Server, big: Server;
     let rootCert: Cert, strangerCert: Cert;
     const cert = (c: Cert) => ({ cert: fs.readFileSync(c.cert), key: fs.readFileSync(c.key) });

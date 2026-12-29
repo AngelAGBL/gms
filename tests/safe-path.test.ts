@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-sp-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sp-'));
 const pub = path.join(tmp, 'public');
 const outside = path.join(tmp, 'outside');
 fs.mkdirSync(path.join(pub, 'dir'), { recursive: true });

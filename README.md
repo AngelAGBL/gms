@@ -1,4 +1,4 @@
-# gframew
+# gms
 
 A dead simple gemini server-side framework written in TypeScript with Bun, featuring MongoDB-powered comments system.
 
@@ -38,7 +38,7 @@ Every push to `main` (and every `v*` tag) is built by GitHub Actions and
 published to the GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/angelagbl/gframew:latest
+docker pull ghcr.io/angelagbl/gms:latest
 ```
 
 Tags include `latest` (default branch), the branch name, the commit SHA, and
@@ -385,15 +385,15 @@ The demo token is generated on your machine and passed only through the environm
 ```bash
 export ADMIN_TOKEN=$(openssl rand -hex 24)   # Titan token; keep it out of git
 export ADMIN_CERT_FINGERPRINTS=$(openssl x509 -in client.crt -noout -fingerprint -sha256 | cut -d= -f2)  # /admin access
-cp -r public /tmp/gemfw-public               # the demo writes here, so use a copy
-podman build -t gframew .
-podman network create gemfw-demo
-podman run -d --name gemfw-demo-mongo --network gemfw-demo --network-alias mongo -v gemfw-demo-mongo:/data/db docker.io/library/mongo
-podman run -d --name gemfw-demo --network gemfw-demo -p 1965:1965 -e DOMAINS=localhost \
-  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gemfw-public:/app/public:z -v ./server.crt:/app/server.crt:z -v ./server.key:/app/server.key:z gframew
+cp -r public /tmp/gms-public               # the demo writes here, so use a copy
+podman build -t gms .
+podman network create gms-demo
+podman run -d --name gms-demo-mongo --network gms-demo --network-alias mongo -v gms-demo-mongo:/data/db docker.io/library/mongo
+podman run -d --name gms-demo --network gms-demo -p 1965:1965 -e DOMAINS=localhost \
+  -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -v ./server.crt:/app/server.crt:z -v ./server.key:/app/server.key:z gms
 echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin needs --cert client.crt --key client.key
 # Stop and clean up
-podman rm -f gemfw-demo gemfw-demo-mongo && podman network rm gemfw-demo && podman volume rm gemfw-demo-mongo
+podman rm -f gms-demo gms-demo-mongo && podman network rm gms-demo && podman volume rm gms-demo-mongo
 ```
 
 The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
@@ -405,9 +405,9 @@ Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in
 ```bash
 npm run typecheck
 npm test                      # unit tests; integration tests are skipped without MongoDB
-podman run -d --rm --name gemfw-test-mongo -p 27018:27017 docker.io/library/mongo
+podman run -d --rm --name gms-test-mongo -p 27018:27017 docker.io/library/mongo
 TEST_MONGO_URL=mongodb://127.0.0.1:27018 npm test   # also runs the server in normal and PROXY modes (needs openssl)
-podman stop gemfw-test-mongo
+podman stop gms-test-mongo
 ```
 
 ## Static File Serving

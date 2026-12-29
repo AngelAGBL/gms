@@ -8,7 +8,7 @@ import { skip, haveOpenssl, makeCert, makeClient, startServer, type Server } fro
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`TLS certificate reload (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-tls-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-tls-'));
     const live = { key: path.join(tmpRoot, 'live', 'server.key'), cert: path.join(tmpRoot, 'live', 'server.crt') };
     let srv: Server;
     const { conn } = makeClient(mode, () => srv);

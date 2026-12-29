@@ -37,7 +37,7 @@ async function forwarder(target: string) {
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`admins integration (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-ia-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-ia-'));
     let srv: Server;
     let dsrv: Server; // MongoDB behind the forwarder
     let fwd: Awaited<ReturnType<typeof forwarder>>;

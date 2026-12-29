@@ -10,7 +10,7 @@ const TOKEN = crypto.randomBytes(24).toString('hex');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`titan limits, log redaction, proxy trust (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-low-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-low-'));
     let srv: Server; // idle 500 ms, one concurrent upload
     let slow: Server; // total timeout 800 ms, idle 5 s
     const extra: Server[] = [];

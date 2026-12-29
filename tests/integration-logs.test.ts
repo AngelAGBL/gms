@@ -51,7 +51,7 @@ async function forwarder(target: string) {
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`logs integration (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-il-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-il-'));
     let srv: Server;
     let dsrv: Server; // MongoDB behind the forwarder
     let fwd: Awaited<ReturnType<typeof forwarder>>;
@@ -249,7 +249,7 @@ for (const mode of ['normal', 'proxy'] as const) {
 describe('real MongoDB duplicate-key error shape', { skip }, () => {
   test('insertMany ordered:false with an existing _id is recognized as duplicate-only', async () => {
     const client = new MongoClient(MONGO!);
-    const db = `gemfw_dup_${rand()}`;
+    const db = `gms_dup_${rand()}`;
     try {
       await client.connect();
       const col = client.db(db).collection<{ _id: number; v: number }>('t');

@@ -9,7 +9,7 @@ import { skip, haveOpenssl, makeCert, makeClient, startServer, type Server } fro
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`integration (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-it-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-it-'));
     const TOKEN = crypto.randomBytes(24).toString('hex');
     let srv: Server;
     let off: Server; // no credentials configured

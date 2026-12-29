@@ -7,7 +7,7 @@ import { skip, haveOpenssl, makeCert, makeClient, startServer, type Server } fro
 const TOKEN = 'integration-listing-token-0123456789';
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`admin file listing and shadowed root admin entry (${mode} mode)`, { skip }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-lst-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-lst-'));
     let srv: Server;
     let adminCert: { cert: string; key: string; fp: string };
     const { T, G } = makeClient(mode, () => srv);

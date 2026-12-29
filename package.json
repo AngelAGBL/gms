@@ -1,5 +1,5 @@
 {
-  "name": "gemfw",
+  "name": "gms",
   "module": "src/app.ts",
   "devDependencies": {
     "@types/node": "^22.0.0",

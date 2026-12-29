@@ -16,7 +16,7 @@ import {
 } from '../src/services/import-tar.ts';
 import * as T from './tar-builder.ts';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-itar-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-itar-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const limits = (o: Partial<ImportLimits> = {}): ImportLimits => ({

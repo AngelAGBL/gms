@@ -51,7 +51,7 @@ const until = async (fn: () => boolean, ms = 8000) => {
 
 for (const mode of ['normal', 'proxy'] as const) {
   describe(`backup integration (${mode} mode)`, { skip: skip || (haveTools ? false : 'tar, xz or pgrep missing') }, () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gemfw-ibk-'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-ibk-'));
     let srv: Server, capped: Server, confirm: Server;
     let rootCert: Cert, strangerCert: Cert;
     const cert = (c: Cert) => ({ cert: fs.readFileSync(c.cert), key: fs.readFileSync(c.key) });
