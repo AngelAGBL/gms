@@ -129,7 +129,7 @@ function parseServer(v: unknown, src: string): FileServer {
   if (o.domains !== undefined) {
     out.domains = asList(o.domains, src, 'server.domains', 64).map((d, i) => {
       const s = asString(d, src, `server.domains[${i}]`, 255);
-      if (!HOST_RE.test(s)) throw fail(src, `server.domains[${i}]`, 'not a valid host name');
+      if (s !== '_' && !HOST_RE.test(s)) throw fail(src, `server.domains[${i}]`, 'not a valid host name');
       return s;
     });
   }
@@ -212,7 +212,7 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
   };
   if (o.host !== undefined) {
     const h = asString(o.host, src, `${key}.host`, 255);
-    if (!isWildcardPattern(h) && !HOST_RE.test(h)) throw fail(src, `${key}.host`, 'not a valid host name or wildcard (`*` or `*.example.org`)');
+    if (h === '_' || (!isWildcardPattern(h) && !HOST_RE.test(h))) throw fail(src, `${key}.host`, 'not a valid host name or wildcard (`*` or `*.example.org`)');
     route.host = h.toLowerCase();
   }
   if (type !== 'proxy') {

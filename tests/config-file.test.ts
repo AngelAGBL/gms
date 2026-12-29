@@ -165,6 +165,19 @@ test('precedence: env over file over default', () => {
   assert.equal(mergeServerSettings({ PROXY: 'true' }, {}).proxyEnabled, true);
   assert.equal(mergeServerSettings({ DOMAINS: '', PORT: '' }, file).port, 2000);
 });
+test('default host `_`: split out of the domains, at most once, never a route host', () => {
+  const env = mergeServerSettings({ DOMAINS: 'a.org, _' }, {});
+  assert.deepEqual([env.allowedDomains, env.defaultHost], [['a.org'], true]);
+  const f = mergeServerSettings({}, { domains: ['a.org', '_'] });
+  assert.deepEqual([f.allowedDomains, f.defaultHost], [['a.org'], true]);
+  assert.deepEqual([mergeServerSettings({ DOMAINS: '_' }, {}).allowedDomains, mergeServerSettings({ DOMAINS: '_' }, {}).defaultHost], [[], true]);
+  assert.equal(mergeServerSettings({}, undefined).defaultHost, false);
+  assert.throws(() => mergeServerSettings({ DOMAINS: '_,a.org,_' }, {}), /_ \(default host\) is listed more than once/);
+  assert.throws(() => mergeServerSettings({}, { domains: ['_', '_'] }), /listed more than once/);
+  assert.deepEqual(parseConfigFile('server:\n  domains: [a.org, _]\n').server?.domains, ['a.org', '_']);
+  assert.throws(() => parseConfigFile('server:\n  domains: ["*"]\n'), /not a valid host name/);
+  assert.throws(() => parseConfigFile('routes:\n  - host: _\n'), /not a valid host name or wildcard/);
+});
 test('loadConfigFile: missing, directory, oversize, unreadable content', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-cf-'));
   try {

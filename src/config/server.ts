@@ -134,6 +134,8 @@ export function mergeAdminSettings(env: Record<string, string | undefined>, file
 }
 export interface ServerSettings {
   allowedDomains: string[];
+  /** `_` was listed in the domains: unlisted hosts are served from the public dir (nginx `server_name _`). */
+  defaultHost: boolean;
   publicDir: string;
   port: string | number;
   lang: string;
@@ -148,8 +150,12 @@ type Env = Record<string, string | undefined>;
  * non-empty; PROXY when defined, so PROXY=false overrides `proxy_protocol: true`.
  */
 export function mergeServerSettings(env: Env, file: FileConfig['server'] = {}): ServerSettings {
+  const listed = env.DOMAINS ? env.DOMAINS.split(',').map((d) => d.trim()) : (file.domains ?? ['localhost']);
+  const underscores = listed.filter((d) => d === '_').length;
+  if (underscores > 1) throw new ConfigError('_ (default host) is listed more than once');
   return {
-    allowedDomains: env.DOMAINS ? env.DOMAINS.split(',').map((d) => d.trim()) : (file.domains ?? ['localhost']),
+    allowedDomains: listed.filter((d) => d !== '_'),
+    defaultHost: underscores === 1,
     publicDir: env.PUBLIC_DIR || file.public_dir || 'public',
     port: env.PORT || file.port || 1965,
     lang: env.LANGUAGE || file.language || 'en',
@@ -161,7 +167,7 @@ export function mergeServerSettings(env: Env, file: FileConfig['server'] = {}): 
 const configFilePath = process.env.CONFIG_FILE || '/etc/gms/config.yml';
 const configFileExplicit = Boolean(process.env.CONFIG_FILE);
 const loadedFile = failOnConfigError(() => loadConfigFile(configFilePath));
-const settings = mergeServerSettings(process.env, loadedFile?.config.server);
+const settings = failOnConfigError(() => mergeServerSettings(process.env, loadedFile?.config.server));
 const proxyTrusted = parseTrustedSources(settings.proxyTrustedRaw);
 const rawAdminToken = process.env.ADMIN_TOKEN ?? '';
 const fingerprints = parseFingerprints(process.env.ADMIN_CERT_FINGERPRINTS);
@@ -175,6 +181,8 @@ export const config = {
   /** ADMIN_ENABLED=false / `admin.enabled: false`: the admin prefix does not exist at all. */
   adminPanelDisabled: !adminSettings.enabled,
   allowedDomains: settings.allowedDomains,
+  /** `_` in the domains: hosts not listed are served from the public dir (admin panel and Titan excluded). */
+  defaultHost: settings.defaultHost,
   publicDir: settings.publicDir,
   port: settings.port,
   lang: settings.lang,
