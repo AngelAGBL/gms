@@ -117,6 +117,10 @@ export const config = {
   logsLiveMaxMs: parsePositiveInt(process.env.LOGS_LIVE_MAX_MS, 600_000, 3_600_000),
   /** Days of hourly/daily statistics kept (memory and MongoDB TTL). */
   statsRetentionDays: parsePositiveInt(process.env.STATS_RETENTION_DAYS, 30, 90),
+  /** Site backup (tar.xz): max source and compressed bytes, time cap, and size above which a confirmation is asked. */
+  backupMaxBytes: parsePositiveInt(process.env.BACKUP_MAX_BYTES, 1024 ** 3, 16 * 1024 ** 3),
+  backupTimeoutMs: parsePositiveInt(process.env.BACKUP_TIMEOUT_MS, 600_000, 3_600_000),
+  backupConfirmBytes: parsePositiveInt(process.env.BACKUP_CONFIRM_BYTES, 104_857_600),
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

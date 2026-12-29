@@ -38,6 +38,8 @@ import { safeEqual } from '../services/auth.ts';
 import { handleLogs } from './logs.ts';
 import { getSnapshot, STATS_PERIODS, type StatsPeriod } from '../services/stats.ts';
 import { barRows, sparkline } from '../utils/charts.ts';
+import { BackupError, backupName, isBackupBusy, isBackupName, startBackup, walkSite } from '../services/backup.ts';
+import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 import { countComments, deleteCommentById, listAllComments } from '../services/comments.ts';
 
 const VIEW_LIMIT = 64 * 1024;
@@ -232,6 +234,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     `=> ${c.base}/users 👤 ${t('users')}`,
     `=> ${c.base}/logs/ 📜 ${t('logs')}`,
     `=> ${c.base}/stats 📈 ${t('stats')}`,
+    `=> ${c.base}/backup 💾 ${t('backup')}`,
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
@@ -256,6 +259,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/logs/ 📜 ${t('logs')}`,
         ...sec('sec_state'),
         `=> ${c.base}/stats 📈 ${t('stats')}`,
+        `=> ${c.base}/backup 💾 ${t('backup')}`,
         `=> ${c.base}/status 📊 ${t('status')}`,
         `=> ${c.base}/log 🕘 ${t('log')}`,
         ...sec('sec_help'),
@@ -278,6 +282,10 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
       }
       return statsPage(c, (tail[0] as StatsPeriod | undefined) ?? '24h');
+    case 'backup':
+      if (tail.length === 0) return backupPage(c);
+      if (tail.length > 1 || !isBackupName(tail[0])) return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
+      return backupDownload(c, input);
     case 'status':
       return statusPage(c);
     case 'log':
@@ -335,6 +343,7 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
     ...sec('sec_actions'),
     `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
     `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
+    ...(dir === '' ? [`=> ${c.base}/backup 💾 ${t('backup')}`] : []),
     ...sec('sec_contents'),
     '',
   ];
@@ -711,6 +720,66 @@ async function statsPage(c: Ctx, period: StatsPeriod): Promise<void> {
     ...navLinks(c),
   ]);
 }
+async function backupPage(c: Ctx): Promise<void> {
+  const w = await walkSite(PUBLIC_ROOT).catch((error) => {
+    if (error instanceof BackupError) return null;
+    throw error;
+  });
+  const name = backupName();
+  const lines = [...head(c, t('backup')), '', t('backup_intro'), ...sec('sec_info')];
+  if (!w) lines.push(`⚠ ${t('backup_toobig_walk')}`);
+  else {
+    lines.push(
+      `* ${t('backup_files', w.files, formatSize(w.bytes))}`,
+      `* ${t('backup_symlinks', w.symlinks)}`,
+      `* ${t('backup_limits', formatSize(config.backupMaxBytes), Math.round(config.backupTimeoutMs / 1000), formatSize(config.backupConfirmBytes))}`
+    );
+    if (w.reserved > 0) lines.push('', `⚠ ${t('backup_reserved', w.reserved, formatSize(w.reservedBytes))}`);
+    lines.push(...sec('sec_actions'));
+    if (isBackupBusy()) lines.push(t('backup_busy'));
+    else if (w.bytes > config.backupMaxBytes) lines.push(`⚠ ${t('backup_too_big', formatSize(w.bytes), formatSize(config.backupMaxBytes))}`);
+    else lines.push(`=> ${c.base}/backup/${name} 💾 ${t('backup_download', name)}`);
+  }
+  lines.push(...navLinks(c));
+  page(c.socket, lines);
+}
+/** Streams `public/` as tar.xz. The header is sent with the first compressed chunk. */
+async function backupDownload(c: Ctx, rawInput: string): Promise<void> {
+  if (isBackupBusy()) return send(c.socket, StatusCode.TEMPORARY_FAILURE, t('backup_busy'));
+  let w;
+  try {
+    w = await walkSite(PUBLIC_ROOT);
+  } catch (error) {
+    if (error instanceof BackupError) return send(c.socket, StatusCode.PERMANENT_FAILURE, t('backup_toobig_walk'));
+    throw error;
+  }
+  if (w.bytes > config.backupMaxBytes) {
+    return send(c.socket, StatusCode.PERMANENT_FAILURE, L(t('backup_too_big', formatSize(w.bytes), formatSize(config.backupMaxBytes))));
+  }
+  if (w.bytes > config.backupConfirmBytes) {
+    if (rawInput === '') return send(c.socket, StatusCode.INPUT, L(t('p_backup', formatSize(w.bytes))));
+    if (!safeEqual(decodeInput(rawInput).trim().toLowerCase(), 'yes')) {
+      return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
+    }
+  }
+  try {
+    const { bytes } = await startBackup(
+      c.socket,
+      PUBLIC_ROOT,
+      w.entries,
+      { maxBytes: config.backupMaxBytes, timeoutMs: config.backupTimeoutMs },
+      () => send(c.socket, StatusCode.SUCCESS, 'application/x-xz')
+    );
+    logger.info(`Admin backup: ${w.files} files, ${w.bytes} bytes, ${bytes} compressed via cert from ${c.address}`);
+    audit('backup', 'public', 'cert', c.address);
+  } catch (error) {
+    if (!(error instanceof BackupError)) throw error;
+    logger.warn(`Admin backup aborted (${error.code}) after ${error.started ? 'start' : 'no output'}`);
+    if (error.code === 'CLIENT') return;
+    if (error.started) return void c.socket.destroy();
+    send(c.socket, StatusCode.TEMPORARY_FAILURE, t(error.code === 'BUSY' ? 'backup_busy' : 'backup_failed'));
+  }
+}
 function helpPage(c: Ctx) {
   const host = L(c.hostname);
   const port = String(config.port);
@@ -742,6 +811,8 @@ function helpPage(c: Ctx) {
     t('help_status'),
     '',
     t('help_stats'),
+    '',
+    t('help_backup'),
     ...navLinks(c),
   ]);
 }

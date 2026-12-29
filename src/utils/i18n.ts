@@ -111,6 +111,30 @@ const DICT: Record<string, [string, string]> = {
   st_mongo: ['MongoDB conectado: {0}', 'MongoDB connected: {0}'],
   st_comments: ['Comentarios almacenados: {0}', 'Stored comments: {0}'],
   st_files: ['Archivos en public/: {0} ({1} bytes)', 'Files in public/: {0} ({1} bytes)'],
+  backup: ['Respaldo del sitio', 'Site backup'],
+  backup_intro: [
+    'Descarga public/ como un archivo tar.xz. Se comprime al vuelo, sin archivos temporales.',
+    'Downloads public/ as a tar.xz archive. It is compressed on the fly, with no temporary files.',
+  ],
+  backup_files: ['Archivos: {0} ({1} sin comprimir)', 'Files: {0} ({1} uncompressed)'],
+  backup_symlinks: ['Enlaces simbólicos omitidos: {0}', 'Symbolic links skipped: {0}'],
+  backup_limits: [
+    'Límites: origen {0}, {1} s; se pide confirmación por encima de {2}',
+    'Limits: source {0}, {1} s; confirmation asked above {2}',
+  ],
+  backup_reserved: [
+    'Incluye {0} archivos reservados (+ruta, .styles, .matchers; {1}): son el código fuente del sitio y nunca se sirven. Guarda el respaldo en un lugar privado.',
+    'Includes {0} reserved files (+route, .styles, .matchers; {1}): they are the site source code and are never served. Keep the backup private.',
+  ],
+  backup_download: ['Descargar {0}', 'Download {0}'],
+  backup_busy: ['Ya hay un respaldo en curso; inténtalo después.', 'A backup is already running; try again later.'],
+  backup_too_big: ['El sitio ({0}) supera el límite de respaldo ({1}).', 'The site ({0}) exceeds the backup limit ({1}).'],
+  backup_toobig_walk: ['Demasiados archivos o directorios demasiado profundos para respaldar.', 'Too many files or directories too deep to back up.'],
+  backup_failed: ['No se pudo crear el respaldo.', 'The backup could not be created.'],
+  p_backup: [
+    'El sitio ocupa {0} sin comprimir. Escribe yes para descargar el respaldo',
+    'The site is {0} uncompressed. Type yes to download the backup',
+  ],
   stats: ['Estadísticas del servidor', 'Server statistics'],
   stats_intro: [
     'Gráficas de texto de las peticiones públicas (el panel /admin se cuenta aparte y esta página no se cuenta). Horas y días en UTC.',
@@ -224,6 +248,10 @@ const DICT: Record<string, [string, string]> = {
   help_stats: [
     'Estadísticas: /admin/stats muestra peticiones, estados, rutas y proceso en gráficas de texto (24h, 7d, 30d).',
     'Statistics: /admin/stats shows requests, statuses, routes and process data as text charts (24h, 7d, 30d).',
+  ],
+  help_backup: [
+    'Respaldo: /admin/backup descarga public/ como tar.xz (incluye los archivos +ruta; omite enlaces simbólicos). Pide confirmación si es grande.',
+    'Backup: /admin/backup downloads public/ as tar.xz (includes +route files; skips symbolic links). It asks for confirmation when large.',
   ],
   help_status: [
     'Respuestas: 30 = éxito (redirige al recurso), 59 = petición inválida o tamaño excedido, 60/61 = sin credenciales / no autorizado, 50 = deshabilitado o ruta no permitida, 40 = fallo temporal, 44 = demasiados intentos.',
