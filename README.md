@@ -94,6 +94,7 @@ bun run dev
 │   │   ├── auth.ts        # Token/certificate auth, Titan rate limit, audit log
 │   │   ├── admins.ts      # Administrators stored in MongoDB, rejected-fingerprint ring
 │   │   ├── logs.ts        # Log redaction, ring buffer, MongoDB persistence, history queries
+│   │   ├── backup.ts      # Site backup (tar.xz stream)
 │   │   ├── stats.ts       # Hourly statistics collector, optional MongoDB persistence
 │   │   └── files.ts       # Safe file operations confined to public/
 │   └── utils/             # Pure helpers
@@ -184,6 +185,9 @@ Current date: {{date}}
 
 - `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `server.key` / `server.crt`)
 - `STATS_RETENTION_DAYS` - Days of hourly and daily statistics kept, in memory and in MongoDB (default: `30`, max `90`)
+- `BACKUP_MAX_BYTES` - Largest site (uncompressed) and largest archive the backup will handle (default: `1073741824`, max 16 GiB)
+- `BACKUP_TIMEOUT_MS` - Time cap of one backup (default: `600000`, max `3600000`)
+- `BACKUP_CONFIRM_BYTES` - Above this uncompressed size the backup asks for `yes` first (default: `104857600`)
 - `TLS_RELOAD_INTERVAL_MS` - How often the key and certificate files are checked for changes (default: `10000`, min `100`, max `3600000`; `0` disables reloading)
 `/admin` is enabled only when at least one valid fingerprint is set; otherwise it answers `50` with a message asking to set `ADMIN_CERT_FINGERPRINTS` (even if `ADMIN_TOKEN` is set). Titan is disabled (`50`) when neither `ADMIN_TOKEN` nor a valid fingerprint is set. Administrators added from `/admin/users` are stored in MongoDB and only count while at least one fingerprint is set in `ADMIN_CERT_FINGERPRINTS`.
 
@@ -310,7 +314,7 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
   - `files/<file>` shows a file: size, modified, MIME, a preview (text, up to 64 KiB) and actions (replace, append, rename, delete, view raw, open on the site).
   - `view/<path>` is the raw file (linked from the file page only). Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
   - `/admin/raw/...` and `/admin/dl/...` no longer exist and answer `51 Not Found`.
-  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
+  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `backup` (site archive), `stats`, `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
 - Layout: every page has a heading, a "signed in" line, breadcrumbs, grouped sections and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query).
 - Lagrange: the raw page (`/admin/view/<path>`) can be edited from Lagrange's own Titan editor; saving sends `titan://host/admin/view/<path>` with your client certificate and replaces the file. Lagrange must be using the certificate of an administrator for that site.
@@ -332,6 +336,12 @@ Text charts for the last 24 hours (default), 7 days (`/admin/stats/7d`) and 30 d
 - Unique clients are the first 8 bytes of an HMAC-SHA256 of the client address with a random key generated at startup. Only the hashes are kept, in memory, at most 5000 per day (beyond that the page shows "≥"). They are never persisted and no address is ever stored or shown; the keyed hash cannot be matched across restarts. For 7d and 30d the figure is the sum of the daily counts, so a client seen on two days counts twice.
 - With MongoDB, hourly counters and the daily route tables (top 100 routes, as `[route, count]` pairs) are written every 60 s to the `stats` collection (TTL index on `hour`, `STATS_RETENTION_DAYS`) and loaded on startup; client hashes are not written, only the daily count. If MongoDB fails, the collector keeps working in memory only (one warning in the log) and retries the pending counters. Without persistence the counters restart from zero.
 
+### Backup (`/admin/backup`)
+`/admin/backup` shows file count and size of `public/`, the reserved files, skipped symlinks and the limits, with a link to `/admin/backup/public-YYYY-MM-DD.tar.xz` (UTC date). The download answers `20 application/x-xz`. The name in the URL must match `public-YYYY-MM-DD.tar.xz`, otherwise `51`. It is also linked from the dashboard, the navigation block, the root Files listing and the help page.
+- What is included: everything under `public/`, including the reserved `+route` files and `.styles`/`.matchers` modules (the site source code, so keep the archive private). Symlinks are never followed or stored (they are counted on the page) and in-flight uploads (`.tmp-titan-*`) are left out.
+- How: the server lists the files with `lstat` and pipes them through the system `tar` and `xz` (fixed arguments, no shell, `PATH` and `LC_ALL=C` as the only environment). Nothing is written to disk; the archive streams to the client with backpressure. The `20` header is sent with the first compressed chunk, so a missing `tar`/`xz` answers `40`. The container image installs both (`apk add ... tar xz` in the `Containerfile`); on a bare host they must be in `PATH`.
+- Limits: `BACKUP_MAX_BYTES` (a source above it answers `50`; the compressed output is also capped, and the connection is dropped if exceeded), `BACKUP_TIMEOUT_MS`, and `BACKUP_CONFIRM_BYTES`: above it the first request answers `10` with the size and the download starts after you answer `yes` (anything else is `59`). Trees with more than 100000 entries or deeper than the file limits answer `50`. One backup runs at a time; a second request answers `40`.
+- Failure after the header was sent (timeout, cap, tar/xz error) closes the connection without a clean end, so the client sees a truncated download. If the client disconnects, both `tar` and `xz` are killed. Each backup is audited (`backup`) and logged with counts only (no names or fingerprints).
 ### Logs (`/admin/logs/`)
 - `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator (checked every 30 s). Stop it by closing the connection or cancelling in your client.
 - `history/<all|warn|error>/<page>`: 50 lines per page, newest first, up to page 200, with previous/next links. A text filter (case-insensitive substring, up to 64 characters) is passed as the query, or use `find`.
