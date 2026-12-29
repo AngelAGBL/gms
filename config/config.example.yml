@@ -12,6 +12,8 @@ server:
 # admin:
 #   path: my-secret-panel             # same as ADMIN_PATH (A-Z a-z 0-9 _ -, up to 64); default admin
 #   enabled: false                    # same as ADMIN_ENABLED; false removes the panel entirely
+# host accepts a served domain, `*.example.org` (exactly one extra label) or `*` (any host). The last two
+# only apply to hosts NOT in DOMAINS (wildcard before catch-all); the admin panel never answers there.
 # Routes are checked in order; the first one that matches the host and path prefix wins.
 # Without a match the request is served as usual (dynamic routes first, then static files).
 routes:

@@ -305,7 +305,7 @@ server:                       # every key optional
   proxy_protocol: false       # = PROXY: accept an INCOMING PROXY header
   proxy_trusted_sources: [10.0.0.0/8]   # = PROXY_TRUSTED_SOURCES
 routes:                       # at most 64, first match wins, in file order
-  - host: example.org         # optional; must be one of the served domains. Default: all
+  - host: example.org         # optional: a served domain, `*.example.org` or `*`. Default: all served domains
     path: /blog               # optional path prefix (default "/"), matched on whole segments
     type: files               # files (default) | static | dynamic | proxy
     root: sites/blog          # optional, not for proxy: a subdirectory of public/
@@ -317,6 +317,14 @@ routes:                       # at most 64, first match wins, in file order
 - `files` serves dynamic routes and then static files, `static` only static files, `dynamic` only dynamic routes (`+name` modules and scripts). An unanswered request is `51`.
 - `root` makes the route serve `public/<root>/...`: the prefix is replaced by `root` (`/blog/post.gmi` becomes `sites/blog/post.gmi`; `/blog` becomes `sites/blog/`, which serves its `index.gmi`). Without `root` the path is unchanged and `path` only restricts which handler answers. With `root`, `{{path}}` in templates is the rewritten path. `root` and `path` may not contain `..`, reserved names (`+name`, `.styles.*`, `.matchers.*`, `.tmp-titan-*`) or the admin prefix, and are limited to letters, digits and `. _ ~ -`. Routes never expose reserved files and never shadow the admin panel, which is matched first. Titan is not affected by routes.
 
+**Wildcard and catch-all hosts.** `routes[].host` accepts three forms:
+| `host` | Matches | Applies to |
+|---|---|---|
+| `example.org` | that name (case-insensitive) | must be one of the served domains |
+| `*.example.org` | exactly one extra label: `a.example.org` yes, `example.org` and `a.b.example.org` no | hosts not in `DOMAINS` |
+| `*` | any host | hosts not in `DOMAINS` |
+Wildcard and catch-all routes only apply to hosts that are not in `DOMAINS`; listed domains behave exactly as before. A request for an unlisted host is answered by the first matching `*.x` route, otherwise by the first matching `*` route (file order inside each group; the `path` prefix must match too). If no route claims it, the answer is still `53 Proxy request refused`. `*` must be the whole leftmost label; `**`, `a.*`, `*.*.x`, `*x.y`, IP addresses and ports after `*.` are rejected at startup. `DOMAINS` itself stays exact names, and Titan uploads only work on listed domains.
+**Security:** a catch-all makes the server answer for any `Host` header, so do not put anything private in `public/` when you use one without a `path`, and prefer scoping it (`path: /public`). The admin panel only answers on listed domains: on an unlisted host a request under the admin prefix gets `53`, never the panel.
 **Reverse proxy (`type: proxy`).** The server forwards the request to a Gemini server (`gemini://`) that you list in the file and relays the answer. The upstream is the only server reachable, whatever the client sends.
 
 ```yaml
