@@ -3,7 +3,7 @@ import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
-import { SafePathError, encodePathForUrl, resolveSafePath } from '../utils/safe-path.ts';
+import { SafePathError, encodePathForUrl, isShadowedPath, resolveSafePath } from '../utils/safe-path.ts';
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
 import { recordRejected } from '../services/admins.ts';
 import { FileError, abortWrite, beginWrite, commitWrite, type PendingWrite } from '../services/files.ts';
@@ -198,6 +198,8 @@ export async function handleTitan(
     const target = classifyTitanPath(req.rel);
     if (target.kind === 'denied') return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     const isView = target.kind === 'view';
+    // public/admin is never served, so do not create content there.
+    if (isView && isShadowedPath(target.rel)) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // The raw view is part of the admin panel: it needs the panel enabled and a certificate.
     if (isView && !config.adminPanelEnabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // Authentication (cert fingerprint or token), rate limited on token guesses.

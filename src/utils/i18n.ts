@@ -30,6 +30,11 @@ const DICT: Record<string, [string, string]> = {
   sec_server: ['Servidor', 'Server'],
   sec_security: ['Acceso y límites', 'Access and limits'],
   sec_data: ['Datos', 'Data'],
+  shadowed: ['⚠ oculto', '⚠ shadowed'],
+  shadow_warn: [
+    'public/admin nunca se sirve; /admin es el panel. Puedes verlo y borrarlo, pero no crear contenido ahí.',
+    'public/admin is never served; /admin is the panel. You can view and delete it, but not create content there.',
+  ],
   view_raw: ['Ver sin procesar', 'View raw'],
   counts: ['{0} directorios, {1} archivos', '{0} directories, {1} files'],
   type_line: ['Tipo: {0}', 'Type: {0}'],

@@ -311,7 +311,7 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
 - Layout: every page has a heading, a "signed in" line, breadcrumbs, grouped sections and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query).
 - Lagrange: the raw page (`/admin/view/<path>`) can be edited from Lagrange's own Titan editor; saving sends `titan://host/admin/view/<path>` with your client certificate and replaces the file. Lagrange must be using the certificate of an administrator for that site.
-- `/admin` takes priority over any `public/admin` content.
+- `/admin` takes priority over any `public/admin` content, so a root `admin` entry in `public/` is never served. If one exists (for example left over from an old test), the root listing shows it marked `⚠ shadowed` with a warning, and the warning also appears on `files/admin...` pages. You can still view and delete it, but `write`, `append`, `mkfile`, `mkdir` and `mv` onto `admin...` answer `50`, and Titan on `/admin/view/admin/...` answers `50 Path not allowed`.
 
 ### Users (`/admin/users`)
 Administrators besides the ones in `ADMIN_CERT_FINGERPRINTS` live in the MongoDB collection `admins` (`label`, `fingerprint` unique, `createdAt`, `createdBy`; at most 50).

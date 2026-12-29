@@ -5,7 +5,7 @@ import { database } from '../config/database.ts';
 import { StatusCode } from '../constants.ts';
 import { getMimeType } from '../utils/mime.ts';
 import { t } from '../utils/i18n.ts';
-import { encodePathForUrl, sanitizeLabel, splitSafeSegments } from '../utils/safe-path.ts';
+import { encodePathForUrl, isShadowedPath, sanitizeLabel, splitSafeSegments } from '../utils/safe-path.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
 import { audit, authenticateEffective, getAudit } from '../services/auth.ts';
 import {
@@ -301,9 +301,10 @@ async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {
     return page(c.socket, [
       ...head(c, L(t('missing', rel))),
       '',
+      ...(isShadowedPath(rel) ? [`⚠ ${t('shadow_warn')}`, ''] : []),
       ...breadcrumbs(c, parentOf(rel)),
       ...sec('sec_actions'),
-      `=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`,
+      ...(isShadowedPath(rel) ? [] : [`=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`]),
       ...navLinks(c),
     ]);
   }
@@ -312,10 +313,12 @@ async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {
 async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise<void> {
   const entries = await listDir(dir);
   const dirs = entries.filter((e) => e.isDir).length;
+  const shadowWarn = isShadowedPath(dir) || (dir === '' && entries.some((e) => isShadowedPath(e.name)));
   const lines = [
     ...head(c, L(t('dir_title', dir))),
     '',
     ...flashLines(input),
+    ...(shadowWarn ? [`⚠ ${t('shadow_warn')}`, ''] : []),
     ...breadcrumbs(c, dir),
     ...sec('sec_info'),
     `* ${t('modified', mtime.toISOString())}`,
@@ -330,9 +333,10 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
   for (const e of entries) {
     const p = enc(join(dir, e.name));
     const name = L(e.name);
-    if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/`);
+    const mark = dir === '' && isShadowedPath(e.name) ? ` ${t('shadowed')}` : '';
+    if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/${mark}`);
     else {
-      lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
+      lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})${mark}`);
       if (isViewable(e.name, e.size)) lines.push(`=> ${c.base}/view/${p} 👁 ${t('view_raw')}: ${name}`);
     }
   }
@@ -349,6 +353,7 @@ async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, 
     ...head(c, L(t('file_title', rel))),
     '',
     ...flashLines(input),
+    ...(isShadowedPath(rel) ? [`⚠ ${t('shadow_warn')}`, ''] : []),
     ...breadcrumbs(c, parentOf(rel)),
     ...sec('sec_info'),
     `* ${t('size_line', formatSize(st.size), st.size)}`,
@@ -370,7 +375,7 @@ async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, 
     `=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`,
     `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`,
     `=> ${c.base}/view/${p} 👁 ${t('view_raw')}`,
-    `=> /${p} 🌐 ${t('open_site')}`,
+    ...(isShadowedPath(rel) ? [] : [`=> /${p} 🌐 ${t('open_site')}`]),
     '',
     t('view_dl_note')
   );
@@ -482,10 +487,15 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
   const redirect = (to: string) => send(c.socket, StatusCode.REDIRECT_TEMPORARY, to);
   const has = rawInput !== '';
   const value = () => decodeInput(rawInput);
+  /** Content under public/admin would never be served: refuse to create it. */
+  const noShadow = (target: string) => {
+    if (isShadowedPath(target)) throw new FileError('FORBIDDEN');
+  };
 
   switch (action) {
     case 'write': {
       if (rel === '') throw new InputError('path');
+      noShadow(rel);
       if (!has) return ask('p_write');
       await writeAtomic(rel, value());
       recordWrite(c, 'write', rel);
@@ -493,6 +503,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
     }
     case 'append': {
       if (rel === '') throw new InputError('path');
+      noShadow(rel);
       if (!has) return ask('p_append');
       try {
         await appendLine(rel, value(), APPEND_MAX_EXISTING);
@@ -510,6 +521,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (!has) return ask(action === 'mkfile' ? 'p_mkfile' : 'p_mkdir', rel || '');
       const name = value().replace(/^\/+/, '');
       const target = join(rel, name);
+      noShadow(target);
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);
       recordWrite(c, action, target);
@@ -519,6 +531,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (rel === '') throw new InputError('path');
       if (!has) return ask('p_mv');
       const dest = value().replace(/^\/+/, '');
+      noShadow(dest);
       await moveEntry(rel, dest);
       const st = await statEntry(dest);
       recordWrite(c, 'mv', `${rel} -> ${dest}`);

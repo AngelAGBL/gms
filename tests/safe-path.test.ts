@@ -61,3 +61,7 @@ test('helpers', () => {
   assert.equal(mod.sanitizeLabel('a\r\nb'), 'a  b');
   assert.equal(mod.sanitizeLabel('a\u202Eb'), 'a b');
 });
+test('isShadowedPath', () => {
+  for (const p of ['admin', 'admin/x', 'Admin', 'ADMIN/a/b']) assert.equal(mod.isShadowedPath(p), true, p);
+  for (const p of ['', 'a/admin', 'administrator', 'admin2/x', 'x']) assert.equal(mod.isShadowedPath(p), false, p);
+});
