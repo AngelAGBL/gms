@@ -180,6 +180,24 @@ ignored):
   `=> /blog/post.gmi post.gmi`. Directories end in `/` (unlike `=> /blog blog`)
   because only a trailing-slash URL maps to `index.gmi`.
 
+- `{{{include "header.gmi"}}}` - Renders a shared fragment (a `.gmi` or `.hbs`
+  file under `public/`, leading `/` optional) with the current page context.
+  Extra arguments are merged into the context:
+  `{{{include "box.gmi" title="Hi"}}}`. The result is not escaped. Limits: 4
+  levels of nesting (a fragment that includes itself stops at that depth), 32
+  includes per page, 64 KiB per fragment. A missing, oversized or forbidden file
+  renders nothing and logs a warning with the path only. It is a helper and not a
+  Handlebars partial because partials must be registered before rendering, are
+  global, and would bypass the path rules above.
+- `{{{feed "blog"}}}` or `{{{feed "blog" limit=20}}}` - One link per `.gmi` file
+  of a directory, newest first by modification time (UTC date, ties by name):
+  `=> /blog/post.gmi 2026-05-12 Title`. The title is the first `# ` heading in
+  the first 4 KiB of the file, or the file name without `.gmi`. `index.gmi` is
+  left out. `limit` defaults to 50 and is capped at 200.
+
+Disk helpers share the same limits: at most 64 disk operations per page (the
+rest render nothing) and 1000 directory entries read per listing.
+
 Comparison and logic helpers, for use inside `{{#if}}`:
 
 - `(eq a b)`, `(ne a b)` - strict equality and inequality.
@@ -611,7 +629,14 @@ Helpers must be synchronous. Read the request context through
 `options.data.root` (the last argument of every helper), for example
 `options.data.root.path` or `options.data.root.client`. File access inside a
 custom helper blocks the server; the built-in disk helpers avoid this by
-loading their data before rendering.
+loading their data before rendering: a helper asks for the data, returns
+nothing, and the page is rendered again (up to 5 passes) once the data has been
+read asynchronously. The `io` entry of the data frame is internal and not part of
+the API.
+
+Built-in helper names (`ansi`, `unicode`, `sortLinks`, `listGmiFiles`,
+`breadcrumbs`, `include`, `feed`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`,
+`or`, `not`) can be overridden by `.styles.ts`, because it is loaded after them.
 
 ## Contributing
 
