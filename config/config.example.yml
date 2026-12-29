@@ -1,6 +1,7 @@
 # gms server configuration. Mount it at /config/config.yml (or point CONFIG_FILE at it).
 # Every key is optional. For the `server` keys an environment variable wins over this file.
-# ADMIN_PATH, ADMIN_TOKEN, ADMIN_CERT_FINGERPRINTS, MongoDB and TLS settings are env-only.
+# ADMIN_TOKEN, ADMIN_CERT_FINGERPRINTS, MongoDB and TLS settings are env-only.
+# The `admin` keys follow the same rule: ADMIN_PATH / ADMIN_ENABLED win over this file.
 server:
   domains: [example.org]            # same as DOMAINS
   port: 1965                        # same as PORT
@@ -8,6 +9,9 @@ server:
   public_dir: public                # same as PUBLIC_DIR
   proxy_protocol: false             # accept an INCOMING PROXY header (same as PROXY)
   # proxy_trusted_sources: [10.0.0.0/8]   # same as PROXY_TRUSTED_SOURCES
+# admin:
+#   path: my-secret-panel             # same as ADMIN_PATH (A-Z a-z 0-9 _ -, up to 64); default admin
+#   enabled: false                    # same as ADMIN_ENABLED; false removes the panel entirely
 # Routes are checked in order; the first one that matches the host and path prefix wins.
 # Without a match the request is served as usual (dynamic routes first, then static files).
 routes:
