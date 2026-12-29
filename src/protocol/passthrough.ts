@@ -3,6 +3,11 @@ import logger from '../config/logger.ts';
 import { MAX_PASSTHROUGH_CONCURRENT, UPSTREAM_IDLE_TIMEOUT_MS, UPSTREAM_TOTAL_TIMEOUT_MS } from '../constants.ts';
 import type { SiteRoute } from '../runtime/site-routes.ts';
 import { buildUpstreamProxyHeader } from './proxy.ts';
+/** Overrides for the relay timeouts (tests); defaults are the UPSTREAM_*_TIMEOUT_MS constants. */
+export interface RelayLimits {
+  idleMs?: number;
+  totalMs?: number;
+}
 export interface PassthroughInfo {
   /** Normalized SNI, when the client sent one. */
   sni?: string;
@@ -29,7 +34,14 @@ export function releasePassthroughSlot(): void {
  * optional PROXY header, then the hello bytes, then everything else both ways, byte for byte.
  * Failures just close both sockets (no TLS yet, so no Gemini status). Logs never contain payload.
  */
-export function relayPassthrough(client: net.Socket, route: SiteRoute, info: PassthroughInfo): void {
+export function relayPassthrough(
+  client: net.Socket,
+  route: SiteRoute,
+  info: PassthroughInfo,
+  limits: RelayLimits = {}
+): void {
+  const idleMs = limits.idleMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
+  const totalMs = limits.totalMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
   const up = route.upstream!;
   const label = `${info.sni ?? '(no SNI)'} -> ${up.host}:${up.port}`;
   let finished = false;
@@ -56,7 +68,7 @@ export function relayPassthrough(client: net.Socket, route: SiteRoute, info: Pas
   client.on('close', () => finish('closed'));
   upstream.on('error', (e: NodeJS.ErrnoException) => finish(`upstream ${e.code ?? 'error'}`));
   upstream.on('close', () => finish('closed'));
-  timers.push(setTimeout(() => finish('total timeout'), UPSTREAM_TOTAL_TIMEOUT_MS));
+  timers.push(setTimeout(() => finish('total timeout'), totalMs));
   const connectTimer = setTimeout(() => finish('connect timeout'), route.timeoutMs);
   timers.push(connectTimer);
   upstream.once('connect', () => {
@@ -93,8 +105,8 @@ export function relayPassthrough(client: net.Socket, route: SiteRoute, info: Pas
     });
     client.on('end', () => upstream.end());
     upstream.on('end', () => client.end());
-    client.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => finish('idle timeout'));
-    upstream.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => finish('idle timeout'));
+    client.setTimeout(idleMs, () => finish('idle timeout'));
+    upstream.setTimeout(idleMs, () => finish('idle timeout'));
     client.resume();
   });
 }

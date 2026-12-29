@@ -12,6 +12,7 @@ import {
 } from '../constants.ts';
 import { normalizeFingerprint } from '../config/common.ts';
 import { getConnInfo } from '../protocol/conn-info.ts';
+import type { RelayLimits } from '../protocol/passthrough.ts';
 import { buildUpstreamProxyHeader } from '../protocol/proxy.ts';
 import { sanitizeLabel } from '../utils/safe-path.ts';
 import type { SiteRoute } from './site-routes.ts';
@@ -59,7 +60,14 @@ function fingerprintMatches(pin: string, actual: string | undefined): boolean {
  * Resolves with the status sent to the client. Never logs the query, client certificate data or
  * upstream error details.
  */
-export function proxyToUpstream(client: ClientSocket, route: SiteRoute, req: UpstreamRequest): Promise<number> {
+export function proxyToUpstream(
+  client: ClientSocket,
+  route: SiteRoute,
+  req: UpstreamRequest,
+  limits: RelayLimits = {}
+): Promise<number> {
+  const idleMs = limits.idleMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
+  const totalMs = limits.totalMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
   const up = route.upstream!;
   const label = `${req.hostname}/${sanitizeLabel(req.pathname.slice(0, 200))} -> ${up.host}:${up.port}`;
   const line = buildUpstreamRequest(route, req.pathname, req.rawQuery);
@@ -103,7 +111,7 @@ export function proxyToUpstream(client: ClientSocket, route: SiteRoute, req: Ups
     };
     const onClientClose = () => finish('client closed');
     client.once('close', onClientClose);
-    timers.push(setTimeout(() => finish('total timeout'), UPSTREAM_TOTAL_TIMEOUT_MS));
+    timers.push(setTimeout(() => finish('total timeout'), totalMs));
     const headerTimer = setTimeout(() => finish('timeout'), route.timeoutMs);
     timers.push(headerTimer);
     raw = net.connect({ host: up.host, port: up.port });
@@ -181,7 +189,7 @@ export function proxyToUpstream(client: ClientSocket, route: SiteRoute, req: Ups
         secure!.on('data', onData);
         secure!.on('end', () => finish());
         secure!.on('close', () => finish());
-        secure!.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => finish('idle timeout'));
+        secure!.setTimeout(idleMs, () => finish('idle timeout'));
       });
     });
   });
