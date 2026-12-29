@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTitanLine } from '../src/handlers/titan.ts';
+import { classifyTitanPath, parseTitanLine } from '../src/handlers/titan.ts';
 
 const bad = (l: string) => assert.equal(parseTitanLine(l).ok, false, l);
 
@@ -64,4 +64,14 @@ test('token is percent-decoded', () => {
   const r = parseTitanLine('titan://localhost/x;size=1;token=a%2Bb%2F%3D');
   assert.ok(r.ok);
   assert.equal(r.request.token, 'a+b/=');
+});
+
+test('classifyTitanPath', () => {
+  assert.deepEqual(classifyTitanPath('a/b.gmi'), { kind: 'plain', rel: 'a/b.gmi' });
+  assert.deepEqual(classifyTitanPath('administrator/x'), { kind: 'plain', rel: 'administrator/x' });
+  assert.deepEqual(classifyTitanPath('admin/view/a/b.gmi'), { kind: 'view', rel: 'a/b.gmi' });
+  assert.deepEqual(classifyTitanPath('admin/view/admin/x'), { kind: 'view', rel: 'admin/x' });
+  for (const p of ['admin', 'admin/x', 'admin/view', 'admin/files/x', 'admin/raw/x', 'ADMIN/view/x', 'Admin/view/x', 'admin/View/x']) {
+    assert.equal(classifyTitanPath(p).kind, 'denied', p);
+  }
 });

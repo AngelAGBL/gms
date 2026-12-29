@@ -188,7 +188,7 @@ function icon(name: string, isDir: boolean): string {
   if (mime.startsWith('image/')) return '🖼';
   return '📦';
 }
-/** Links to every ancestor of `rel` (root included), for `files/` or `raw/` pages. */
+/** Links to every ancestor of `rel` (root included), for `files/` pages. */
 function breadcrumbs(c: Ctx, rel: string): string[] {
   const parts = rel ? rel.split('/') : [];
   const out = [t('crumbs'), `=> ${c.base}/files/ / (${t('root')})`];
@@ -223,7 +223,6 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         ...head(c, t('title')),
         ...sec('sec_files'),
         `=> ${c.base}/files/ 📁 ${t('files')}`,
-        `=> ${c.base}/raw/ 📝 ${t('raw_entry')}`,
         `=> ${c.base}/do/mkfile/ ➕ ${t('new_file')}`,
         ...sec('sec_comments'),
         `=> ${c.base}/comments 💬 ${t('comments')}`,
@@ -235,14 +234,10 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       ]);
     case 'files':
       return filesPage(c, decodeParts(tail), input);
-    case 'raw':
-      return rawPage(c, decodeParts(tail), input);
     case 'do':
       return doAction(c, tail[0], tail.slice(1), input);
     case 'view':
       return viewRaw(c, decodeParts(tail));
-    case 'dl':
-      return download(c, decodeParts(tail));
     case 'comments':
       return commentsPage(c, tail[0], input);
     case 'status':
@@ -256,28 +251,45 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
   }
 }
 
-async function filesPage(c: Ctx, dir: string, input = '', rawEntry = false): Promise<void> {
-  const st = await statEntry(dir);
-  if (st && !st.isDir) return send(c.socket, StatusCode.REDIRECT_TEMPORARY, `${c.base}/raw/${enc(dir)}`);
+async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {
+  const st = await statEntry(rel);
+  const p = enc(rel);
+  if (!st) {
+    return page(c.socket, [
+      ...head(c, L(t('missing', rel))),
+      '',
+      ...breadcrumbs(c, parentOf(rel)),
+      ...sec('sec_actions'),
+      `=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`,
+      ...navLinks(c),
+    ]);
+  }
+  return st.isDir ? dirPage(c, rel, st.mtime, input) : filePage(c, rel, st, input);
+}
+async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise<void> {
   const entries = await listDir(dir);
   const dirs = entries.filter((e) => e.isDir).length;
   const lines = [
-    ...head(c, L(t(rawEntry ? 'raw_root_title' : 'dir_title', dir))),
+    ...head(c, L(t('dir_title', dir))),
     '',
     ...flashLines(input),
     ...breadcrumbs(c, dir),
+    ...sec('sec_info'),
+    `* ${t('modified', mtime.toISOString())}`,
+    `* ${t('counts', dirs, entries.length - dirs)}`,
     ...sec('sec_actions'),
     `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
     `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
+    ...sec('sec_contents'),
+    '',
   ];
-  lines.push(...sec('sec_contents'), t('counts', dirs, entries.length - dirs), '');
   if (entries.length === 0) lines.push(t('empty_dir'));
   for (const e of entries) {
     const p = enc(join(dir, e.name));
     const name = L(e.name);
     if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/`);
     else {
-      lines.push(`=> ${c.base}/raw/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
+      lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})`);
       if (isViewable(e.name, e.size)) lines.push(`=> ${c.base}/view/${p} 👁 ${t('view_raw')}: ${name}`);
     }
   }
@@ -288,27 +300,13 @@ async function filesPage(c: Ctx, dir: string, input = '', rawEntry = false): Pro
 function isViewable(name: string, size: number): boolean {
   return getMimeType(name).startsWith('text/') && size <= VIEW_RAW_LIMIT;
 }
-async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
-  if (rel === '') return filesPage(c, '', input, true);
-  const st = await statEntry(rel);
+async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, input: string): Promise<void> {
   const p = enc(rel);
-  const parent = parentOf(rel);
-  if (!st) {
-    return page(c.socket, [
-      ...head(c, L(t('missing', rel))),
-      '',
-      ...breadcrumbs(c, parent),
-      ...sec('sec_actions'),
-      `=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`,
-      ...navLinks(c),
-    ]);
-  }
-  if (st.isDir) return send(c.socket, StatusCode.REDIRECT_TEMPORARY, `${c.base}/files/${p}/`);
   const lines = [
-    ...head(c, L(t('raw_title', rel))),
+    ...head(c, L(t('file_title', rel))),
     '',
     ...flashLines(input),
-    ...breadcrumbs(c, parent),
+    ...breadcrumbs(c, parentOf(rel)),
     ...sec('sec_info'),
     `* ${t('size_line', formatSize(st.size), st.size)}`,
     `* ${t('modified', st.mtime.toISOString())}`,
@@ -328,30 +326,35 @@ async function rawPage(c: Ctx, rel: string, input = ''): Promise<void> {
     `=> ${c.base}/do/append/${p} ➕ ${t('append')}`,
     `=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`,
     `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`,
-    ...(isViewable(rel, st.size) ? [`=> ${c.base}/view/${p} 👁 ${t('view_raw')}`] : []),
-    `=> ${c.base}/dl/${p} ⬇ ${t('download')}`,
-    `=> /${p} 🌐 ${t('open_site')}`
+    `=> ${c.base}/view/${p} 👁 ${t('view_raw')}`,
+    `=> /${p} 🌐 ${t('open_site')}`,
+    '',
+    t('view_dl_note')
   );
   lines.push(...navLinks(c));
   page(c.socket, lines);
 }
-/** Unprocessed file content as text/plain (no gemtext interpretation). Control characters are stripped. */
+/**
+ * Raw file content. Valid UTF-8 text up to VIEW_RAW_LIMIT is sent as text/plain with control
+ * characters stripped. Anything else is streamed byte-exact; text/* and unknown types are
+ * sent as application/octet-stream so a terminal client never interprets escape bytes.
+ */
 async function viewRaw(c: Ctx, rel: string): Promise<void> {
   if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
   const st = await statEntry(rel);
   if (!st) throw new FileError('NOT_FOUND');
   if (st.isDir) throw new FileError('IS_DIR');
-  if (st.size > VIEW_RAW_LIMIT) return send(c.socket, StatusCode.BAD_REQUEST, t('binary_or_big', VIEW_RAW_LIMIT));
-  const { data } = await readFileLimited(rel, VIEW_RAW_LIMIT);
-  if (!isText(data)) return send(c.socket, StatusCode.BAD_REQUEST, t('binary_or_big', VIEW_RAW_LIMIT));
-  send(c.socket, StatusCode.SUCCESS, 'text/plain; charset=utf-8');
-  c.socket.write(data.toString('utf-8').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ''));
-}
-async function download(c: Ctx, rel: string): Promise<void> {
-  if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+  if (st.size <= VIEW_RAW_LIMIT) {
+    const { data } = await readFileLimited(rel, VIEW_RAW_LIMIT);
+    if (isText(data)) {
+      send(c.socket, StatusCode.SUCCESS, 'text/plain; charset=utf-8');
+      c.socket.write(data.toString('utf-8').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ''));
+      return;
+    }
+  }
   const { stream } = await openDownload(rel);
   const mime = getMimeType(rel);
-  send(c.socket, StatusCode.SUCCESS, mime.startsWith('text/') ? `${mime}; charset=utf-8` : mime);
+  send(c.socket, StatusCode.SUCCESS, mime.startsWith('text/') || !mime ? 'application/octet-stream' : mime);
   await new Promise<void>((resolve) => {
     stream.on('error', () => {
       c.socket.destroy();
@@ -385,7 +388,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (!has) return ask('p_write');
       await writeAtomic(rel, value());
       recordWrite(c, 'write', rel);
-      return redirect(`${c.base}/raw/${enc(rel)}${done('write')}`);
+      return redirect(`${c.base}/files/${enc(rel)}${done('write')}`);
     }
     case 'append': {
       if (rel === '') throw new InputError('path');
@@ -398,7 +401,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       const sep = data.length > 0 && data[data.length - 1] !== 0x0a ? '\n' : '';
       await writeAtomic(rel, Buffer.concat([data, Buffer.from(sep + value() + '\n', 'utf-8')]));
       recordWrite(c, 'append', rel);
-      return redirect(`${c.base}/raw/${enc(rel)}${done('append')}`);
+      return redirect(`${c.base}/files/${enc(rel)}${done('append')}`);
     }
     case 'mkfile':
     case 'mkdir': {
@@ -408,7 +411,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);
       recordWrite(c, action, target);
-      return redirect(`${c.base}/${action === 'mkfile' ? 'raw' : 'files'}/${enc(target)}${done(action)}`);
+      return redirect(`${c.base}/files/${enc(target)}${action === 'mkfile' ? '' : '/'}${done(action)}`);
     }
     case 'mv': {
       if (rel === '') throw new InputError('path');
@@ -417,7 +420,7 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       await moveEntry(rel, dest);
       const st = await statEntry(dest);
       recordWrite(c, 'mv', `${rel} -> ${dest}`);
-      return redirect(`${c.base}/${st?.isDir ? 'files' : 'raw'}/${enc(dest)}${st?.isDir ? '/' : ''}${done('mv')}`);
+      return redirect(`${c.base}/files/${enc(dest)}${st?.isDir ? '/' : ''}${done('mv')}`);
     }
     case 'rm': {
       if (rel === '') throw new InputError('path');

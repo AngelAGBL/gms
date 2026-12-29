@@ -95,6 +95,20 @@ export function parseTitanLine(line: string): TitanParseResult {
   };
 }
 
+export type TitanPathKind = 'plain' | 'view' | 'denied';
+
+/**
+ * Decides what a Titan path means. exactly-cased `admin/view/<path>` edits `public/<path>` (certificate
+ * auth only); any other path under `admin` (case-insensitive) is denied so Titan can never
+ * write into the panel namespace; everything else is a plain upload.
+ */
+export function classifyTitanPath(rel: string): { kind: TitanPathKind; rel: string } {
+  const parts = rel.split('/');
+  if (parts[0].toLowerCase() !== 'admin') return { kind: 'plain', rel };
+  if (parts[0] === 'admin' && parts[1] === 'view' && parts.length > 2) return { kind: 'view', rel: parts.slice(2).join('/') };
+  return { kind: 'denied', rel };
+}
+
 let activeUploads = 0;
 /** Max concurrent uploads per client address, so one client cannot hold every slot. */
 const MAX_UPLOADS_PER_ADDRESS = 2;
@@ -180,28 +194,33 @@ export async function handleTitan(
       return reply(StatusCode.PROXY_REQUEST_REFUSED, 'Proxy request refused');
     }
 
+    const target = classifyTitanPath(req.rel);
+    if (target.kind === 'denied') return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+    const isView = target.kind === 'view';
+    // The raw view is part of the admin panel: it needs the panel enabled and a certificate.
+    if (isView && !config.adminPanelEnabled) return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
     // Authentication (cert fingerprint or token), rate limited on token guesses.
-    if (req.token !== undefined) {
+    const token = isView ? undefined : req.token;
+    if (token !== undefined) {
       const wait = checkRate(clientAddress);
       if (wait > 0) return reply(StatusCode.SLOW_DOWN, String(wait));
     }
-    const auth = authenticate({ socket, token: req.token });
+    const auth = authenticate({ socket, token });
     if (!auth.ok) {
       if (auth.reason === 'disabled') return reply(StatusCode.PERMANENT_FAILURE, 'Titan is disabled');
       if (auth.reason === 'no-credentials') {
         return reply(StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Credentials required');
       }
-      if (req.token !== undefined) recordFail(clientAddress);
+      if (token !== undefined) recordFail(clientAddress);
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
-
     if (req.size > config.titanMaxSize) {
       return reply(StatusCode.BAD_REQUEST, `Bad Request: size exceeds limit of ${config.titanMaxSize}`);
     }
 
     let rel: string;
     try {
-      rel = (await resolveSafePath(req.rel)).rel;
+      rel = (await resolveSafePath(target.rel)).rel;
     } catch (error) {
       if (error instanceof SafePathError && error.code === 'FORBIDDEN') {
         return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
@@ -264,9 +283,10 @@ export async function handleTitan(
       if (done) return;
       done = true;
       const portPart = req.port && req.port !== 1965 ? `:${req.port}` : '';
-      logger.info(`Titan upload: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
-      audit('titan-upload', rel, auth.method, clientAddress);
-      sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${encodePathForUrl(rel)}`);
+      logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
+      audit(isView ? 'titan-view-write' : 'titan-upload', rel, auth.method, clientAddress);
+      const where = isView ? `admin/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
+      sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${where}`);
     };
 
     const resetIdle = () => {
