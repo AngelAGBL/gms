@@ -17,6 +17,14 @@ services:
     restart: unless-stopped
     depends_on:
       - mongo
+    # The image runs as the non-root user `node` (1000:1000). It only writes to ./public and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       DOMAINS: localhost
       LANGUAGE: es
@@ -27,11 +35,13 @@ services:
       TLS_KEY: /app/certs/server.key
       TLS_CERT: /app/certs/server.crt
       LOG_TIMEZONE: America/Mexico_City
-      # /admin needs ADMIN_CERT_FINGERPRINTS (client certificate only; ADMIN_TOKEN never opens it).
+      # The admin panel (/admin) needs ADMIN_CERT_FINGERPRINTS (client certificate only; ADMIN_TOKEN never opens it).
       # Titan uploads stay disabled until a token or a fingerprint is set.
       # Put real values in an uncommitted .env file (or export them) and reference them:
       # ADMIN_TOKEN: ${ADMIN_TOKEN}                          # Titan only; min. 16 chars, e.g. openssl rand -hex 24
-      # ADMIN_CERT_FINGERPRINTS: ${ADMIN_CERT_FINGERPRINTS}  # /admin and Titan; AB:CD:... comma-separated SHA-256
+      # ADMIN_CERT_FINGERPRINTS: ${ADMIN_CERT_FINGERPRINTS}  # admin panel and Titan; AB:CD:... comma-separated SHA-256
+      # ADMIN_PATH: change-me-to-a-long-random-value        # renames the /admin prefix (default: admin)
+      # CONFIG_FILE: /config/config.yml                      # server configuration file (YAML), see config/config.example.yml
       # TITAN_MAX_SIZE: "10485760"
       # TITAN_TIMEOUT_MS: "120000"
       # PROXY: "true"  # Habilitado para probar con Node.js
@@ -41,5 +51,6 @@ services:
     volumes:
       - ./public:/app/public:z
       - ./certs:/app/certs:ro,z
+      - ./config:/config:ro,z
     ports:
       - 1965:1965
