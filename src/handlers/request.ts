@@ -7,7 +7,7 @@ import { handleAdmin } from './admin.ts';
 import { config } from '../config/server.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
 import { proxyToUpstream } from '../runtime/upstream.ts';
-import { getSiteRoutes, matchSiteRoute, rewritePath } from '../runtime/site-routes.ts';
+import { getSiteRoutes, matchSiteRoute, matchWildcardRoute, rewritePath } from '../runtime/site-routes.ts';
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
@@ -65,7 +65,12 @@ export async function handleRequest(
       return;
     }
 
-    if (!isAllowedDomain(hostname)) {
+    // Hosts outside server.domains are only answered by a wildcard/catch-all route (never the admin panel).
+    const listed = isAllowedDomain(hostname);
+    const wild = listed ? undefined : matchWildcardRoute(getSiteRoutes(), hostname, pathname);
+    const panelPrefix = config.adminPanelDisabled ? null : config.adminPath;
+    const underAdmin = panelPrefix !== null && (pathname === panelPrefix || pathname.startsWith(`${panelPrefix}/`));
+    if (!listed && (!wild || underAdmin)) {
       socket.write(`${StatusCode.PROXY_REQUEST_REFUSED} Proxy request refused\r\n`);
       // Host only: the query may carry secrets.
       logger.error(`Rejected domain: ${hostname}`);
@@ -76,7 +81,7 @@ export async function handleRequest(
     // hold typed input (file contents), so only the path is logged.
     route = '/' + pathname;
     const panel = config.adminPath;
-    if (!config.adminPanelDisabled && (pathname === panel || pathname.startsWith(`${panel}/`))) {
+    if (listed && !config.adminPanelDisabled && (pathname === panel || pathname.startsWith(`${panel}/`))) {
       adminPath = true;
       // The statistics page itself never changes the statistics.
       countable = !(pathname === `${panel}/stats` || pathname.startsWith(`${panel}/stats/`));
@@ -87,7 +92,7 @@ export async function handleRequest(
       return;
     }
     // Config-file routes (first match wins) pick the handler and may map the path under a root.
-    const siteRoute = matchSiteRoute(getSiteRoutes(), hostname, pathname);
+    const siteRoute = listed ? matchSiteRoute(getSiteRoutes(), hostname, pathname) : wild;
     if (siteRoute?.type === 'proxy') {
       // The proxy logs host, path and status itself: no query, no client certificate data.
       await proxyToUpstream(socket as tls.TLSSocket, siteRoute, { hostname, pathname, rawQuery: input, clientAddress });
