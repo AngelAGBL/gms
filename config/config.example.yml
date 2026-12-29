@@ -42,6 +42,15 @@ routes:
     send_proxy_protocol: v2
     # Optional: what the header carries (default [client_ip]). v2 only for anything but ip/port.
     # proxy_fields: [client_ip, client_port, sni, tls_version, tls_cipher, client_cert_cn, client_cert_fingerprint]
+  # TLS pass-through: relay the raw TLS stream chosen by SNI, the upstream keeps its own certificate and
+  # sees the client certificate. Host is required; no path, root, tls_fingerprint or tls_insecure.
+  # - host: "*.capsules.example"
+  #   type: proxy
+  #   tls_mode: passthrough
+  #   upstream: gemini://backend.internal:1965
+  #   send_proxy_protocol: v2
+  #   proxy_fields: [client_ip, client_port, sni]
+  #   max_request_bytes: 16777216
   # Last resort for a self-signed upstream you cannot pin: no verification at all (logged at startup).
   # - path: /lab
   #   type: proxy

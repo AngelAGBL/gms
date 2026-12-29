@@ -12,6 +12,7 @@ A dead simple gemini server-side framework written in TypeScript with Bun, featu
 - 🔒 TLS/SSL support with client certificate authentication
 - 🛡️ Built-in security: DoS protection, request size limits, timeouts
 - 🧭 Optional YAML config file: host/path routes for static and dynamic content and a reverse proxy to Gemini upstreams
+- 🔀 TLS pass-through by SNI: relay selected hosts to an upstream without decrypting (`tls_mode: passthrough`)
 - 🕵 Renamable admin URL prefix (`ADMIN_PATH` or `admin.path`, default `admin`; can be disabled with `ADMIN_ENABLED=false`)
 - 🐳 Rootless container image (non-root user `node`)
 - ⚡ Fast and lightweight with Bun runtime
@@ -83,7 +84,9 @@ bun run dev
 │   ├── protocol/          # Transport layer
 │   │   ├── tls.ts         # TLS options and certificate reload
 │   │   ├── proxy.ts       # PROXY protocol v1/v2 parsing and building
-│   │   └── connection.ts  # TLS socket + PROXY connection handling
+│   │   ├── client-hello.ts # Bounded TLS ClientHello parser (SNI)
+│   │   ├── passthrough.ts # Raw TLS relay to an upstream (tls_mode: passthrough)
+│   │   └── connection.ts  # TLS socket, PROXY and SNI routing of raw connections
 │   ├── handlers/          # Request handling
 │   │   ├── request.ts     # Main router
 │   │   ├── static.ts      # Static file serving + comments
@@ -358,6 +361,26 @@ Wildcard and catch-all routes only apply to hosts that are not in `DOMAINS`; lis
 - **SSRF and loops:** only the listed upstreams can be reached, the client never chooses host or port, and redirects (`3x`) are relayed to the client, never followed. Startup rejects an upstream that is this server (same port and one of your domains or a loopback address). A cycle through two servers that proxy to each other cannot be detected; the cap of 64 upstream requests bounds it, so do not configure one.
 - **Logs:** one line per proxied request with host, path (no query), upstream `host:port` and status. The generic `Requested:` line is not written for proxy routes. The query, client certificate details and upstream error text are never logged.
 
+### TLS pass-through (`tls_mode: passthrough`)
+A `type: proxy` route with `tls_mode: passthrough` does not terminate TLS. The server reads the TLS ClientHello, takes the SNI (server name) from it and, when a pass-through route matches, relays the raw TLS stream to the upstream. The client then talks TLS to the upstream directly, so the upstream's certificate is what the client sees and the client certificate reaches the upstream untouched. The ClientHello is replayed to the upstream byte for byte.
+```yaml
+routes:
+  - host: "*.capsules.example"          # exact name, *.x or * (required)
+    type: proxy
+    tls_mode: passthrough
+    upstream: gemini://backend.internal:1965
+    send_proxy_protocol: v2             # optional PROXY header, written before the ClientHello
+    proxy_fields: [client_ip, client_port, sni]
+    timeout_ms: 10000                   # connect timeout
+    max_request_bytes: 16777216         # client -> upstream, includes the ClientHello; 1024..536870912
+    max_response_bytes: 10485760        # upstream -> client
+```
+- **When to use it:** when another Gemini server must keep its own certificate and see the client certificate, for example capsules for other domains behind one port. Routing is only by host (SNI): there are no path rules, `path`, `root`, `tls_fingerprint` and `tls_insecure` are rejected for a pass-through route, and so are the `proxy_fields` that need a terminated session (`tls_version`, `tls_cipher`, `client_cert_cn`, `client_cert_fingerprint`). `sni`, `client_ip` and `client_port` work.
+- **Which connections are relayed:** a host that is in `DOMAINS` always terminates here. Otherwise the best matching host pattern decides: exact name, then `*.x` (exactly one label), then `*`, first in file order inside each group. If that route is pass-through the connection is relayed; if it is a normal route, or nothing matches, TLS is terminated here as usual (unlisted hosts still get `53` unless a wildcard route serves them). A pass-through host cannot be a served domain and cannot be used by another route.
+- **No or invalid SNI:** a client without SNI (or with an IP address as server name) can only match a `*` route. Without one it is terminated here as before.
+- **Incoming PROXY:** with `server.proxy_protocol` the incoming PROXY header is read first (same trust rules), then the ClientHello. The upstream header carries the real client address and port from the incoming header.
+- **Errors:** TLS has not started, so there is no Gemini status. An unreachable upstream, a timeout, a cap or an invalid ClientHello just closes the connection. The ClientHello must arrive within 10 s and fit in 20 KiB over at most 8 TLS records, otherwise the connection is closed. Idle connections are cut after 30 s, a whole connection after 120 s, and at most 256 connections peek or relay at once. When no pass-through route exists the server runs exactly as before.
+- **Security:** the upstream is always the one in the file (the client never chooses it) and the proxy-loop check applies. This server cannot inspect or log the relayed traffic; logs have the SNI, upstream and reason, never payload, certificates or fingerprints. The upstream sees the client certificate but this server does not validate it, as everywhere else.
 ### TLS certificate reload
 When the files named by `TLS_KEY` / `TLS_CERT` change, the server loads the new pair without a restart. Connections already open keep working with the certificate they negotiated; new connections get the new one. It works in normal mode (the server's secure context is replaced) and with `PROXY=true` (each connection is built from the current options). An expired or not-yet-valid certificate is still applied (Gemini clients trust on first use) but logs a warning at startup and on reload. Look for `TLS certificate reloaded (expires ..., SHA-256 ...)` in the log; only the public certificate's expiry date and fingerprint are logged, never the key.
 
