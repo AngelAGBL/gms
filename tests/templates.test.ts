@@ -138,3 +138,38 @@ test('request context variables render; client is falsy without certificate', as
   const out = await renderTemplate('ctx', '{{path}}|{{query}}|{{host}}|{{#if client}}yes{{else}}no{{/if}}', ctx);
   assert.equal(out, '/x.gmi|a b|example.org|no');
 });
+const tpl = (src: string, data: object = {}) => renderTemplate(`k:${Math.random()}`, src, data);
+const cmp = (name: string, a: string, b: string) => tpl(`{{#if (${name} ${a} ${b})}}T{{else}}F{{/if}}`, { n2: 2, s2: '2', n10: 10, s10: '10', sa: 'a', sb: 'b', nul: null });
+test('eq and ne are strict', async () => {
+  assert.equal(await cmp('eq', 'n2', 'n2'), 'T');
+  assert.equal(await cmp('eq', 's2', 'n2'), 'F');
+  assert.equal(await cmp('ne', 's2', 'n2'), 'T');
+  assert.equal(await cmp('eq', 'nul', 'missing'), 'F');
+  assert.equal(await cmp('eq', 'missing', 'missing'), 'T');
+});
+test('gt gte lt lte compare numbers, numeric strings and strings', async () => {
+  assert.equal(await cmp('gt', 'n10', 's2'), 'T'); // numeric, not lexical
+  assert.equal(await cmp('gt', 's10', 's2'), 'T');
+  assert.equal(await cmp('lt', 'n2', 'n10'), 'T');
+  assert.equal(await cmp('gte', 's2', 'n2'), 'T');
+  assert.equal(await cmp('lte', 'n10', 'n2'), 'F');
+  assert.equal(await cmp('lt', 'sa', 'sb'), 'T');
+  assert.equal(await cmp('gt', 'sa', 'sb'), 'F');
+  assert.equal(await cmp('gte', 'sa', 'sa'), 'T');
+  for (const op of ['gt', 'gte', 'lt', 'lte']) {
+    assert.equal(await cmp(op, 'nul', 'n2'), 'F', op);
+    assert.equal(await cmp(op, 'missing', 'n2'), 'F', op);
+    assert.equal(await cmp(op, 'sa', 'n2'), 'F', op);
+  }
+});
+test('and, or, not combine and nest', async () => {
+  const d = { n: 3, s: 'y', z: 0 };
+  assert.equal(await tpl('{{#if (and n s)}}T{{else}}F{{/if}}', d), 'T');
+  assert.equal(await tpl('{{#if (and n s z)}}T{{else}}F{{/if}}', d), 'F');
+  assert.equal(await tpl('{{#if (or z missing s)}}T{{else}}F{{/if}}', d), 'T');
+  assert.equal(await tpl('{{#if (or z missing)}}T{{else}}F{{/if}}', d), 'F');
+  assert.equal(await tpl('{{#if (not z)}}T{{else}}F{{/if}}', d), 'T');
+  assert.equal(await tpl('{{#if (and (gt n 1) (not (eq s "x")))}}T{{else}}F{{/if}}', d), 'T');
+  assert.equal(await tpl('{{#if (and (gt n 5) (not (eq s "x")))}}T{{else}}F{{/if}}', d), 'F');
+  assert.equal(await tpl('{{#if (eq host "x")}}T{{else}}F{{/if}}', { host: 'x' }), 'T');
+});

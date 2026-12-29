@@ -2,7 +2,7 @@ import Handlebars from 'handlebars';
 import fs from 'fs';
 import path from 'path';
 import logger from '../config/logger.ts';
-import { PUBLIC_ROOT } from '../utils/safe-path.ts';
+import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
 import { statTimes, listDir, toRel, type Io } from './render.ts';
 import { ANSI, parseAnsiStyles, transformUnicode } from '../utils/styles.ts';
 
@@ -21,7 +21,48 @@ const renderSortedLinks = (
     .map((link) => `=> ${link.url} ${link.name} (${link.time.toDateString()})`)
     .join('\n');
 
+/** Finite number for numbers and numeric strings, else undefined. */
+const toNumber = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  return undefined;
+};
+
+/**
+ * Orders two values: numerically when both are numbers or numeric strings,
+ * lexically when both are strings, otherwise undefined (comparison is false).
+ */
+const compare = (a: unknown, b: unknown): number | undefined => {
+  const na = toNumber(a);
+  const nb = toNumber(b);
+  if (na !== undefined && nb !== undefined) return na - nb;
+  if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
+  return undefined;
+};
+
+/** Drops the trailing Handlebars options object from helper arguments. */
+const valuesOf = (args: any[]): any[] => args.slice(0, -1);
+
+/** Percent-decodes a path segment, keeping it raw on malformed escapes. */
+const decodeSegment = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
 export function registerHandlebarsHelpers(): void {
+  Handlebars.registerHelper('eq', (a: unknown, b: unknown) => a === b);
+  Handlebars.registerHelper('ne', (a: unknown, b: unknown) => a !== b);
+  Handlebars.registerHelper('gt', (a: unknown, b: unknown) => (compare(a, b) ?? NaN) > 0);
+  Handlebars.registerHelper('gte', (a: unknown, b: unknown) => (compare(a, b) ?? NaN) >= 0);
+  Handlebars.registerHelper('lt', (a: unknown, b: unknown) => (compare(a, b) ?? NaN) < 0);
+  Handlebars.registerHelper('lte', (a: unknown, b: unknown) => (compare(a, b) ?? NaN) <= 0);
+  Handlebars.registerHelper('and', (...args: any[]) => valuesOf(args).every(Boolean));
+  Handlebars.registerHelper('or', (...args: any[]) => valuesOf(args).some(Boolean));
+  Handlebars.registerHelper('not', (value: unknown) => !value);
+
   /**
    * ANSI styling helper.
    * Usage: {{#ansi "bold f#ff0000"}}text{{/ansi}}
