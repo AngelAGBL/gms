@@ -35,7 +35,12 @@ const bad = (i: number, key: string, reason: string) => new ConfigError(`config.
 export function validateRoutes(routes: SiteRoute[], ctx: RouteContext): SiteRoute[] {
   const domains = ctx.domains.map((d) => d.toLowerCase());
   routes.forEach((r, i) => {
-    if (r.host !== undefined && !isWildcardHost(r.host) && !domains.includes(r.host)) throw bad(i, 'host', 'is not one of the served domains (DOMAINS)');
+    if (r.tlsMode === 'passthrough') {
+      if (!isWildcardHost(r.host!) && domains.includes(r.host!)) throw bad(i, 'host', 'is a served domain (DOMAINS) and cannot also be passed through');
+      if (routes.some((o, j) => j !== i && o.host === r.host)) throw bad(i, 'host', 'is also used by another route (a pass-through host must be unique)');
+    } else if (r.host !== undefined && !isWildcardHost(r.host) && !domains.includes(r.host)) {
+      throw bad(i, 'host', 'is not one of the served domains (DOMAINS)');
+    }
     if (r.path !== '') {
       try {
         splitSafeSegments(r.path);
@@ -76,16 +81,31 @@ export function matchSiteRoute(routes: SiteRoute[], hostname: string, pathname: 
   const host = hostname.toLowerCase();
   return routes.find(
     (r) =>
-      (r.host === undefined || (!isWildcardHost(r.host) && r.host === host)) && pathMatches(r, pathname)
+      r.tlsMode !== 'passthrough' && (r.host === undefined || (!isWildcardHost(r.host) && r.host === host)) && pathMatches(r, pathname)
   );
 }
 /** For hosts not in server.domains: first matching `*.x` route, else first matching `*` route. */
 export function matchWildcardRoute(routes: SiteRoute[], hostname: string, pathname: string): SiteRoute | undefined {
   for (const tier of [1, 2]) {
-    const hit = routes.find((r) => r.host !== undefined && hostTier(r.host) === tier && matchHostPattern(r.host, hostname) && pathMatches(r, pathname));
+    const hit = routes.find((r) => r.host !== undefined && hostTier(r.host) === tier && r.tlsMode !== 'passthrough' && matchHostPattern(r.host, hostname) && pathMatches(r, pathname));
     if (hit) return hit;
   }
   return undefined;
+}
+/**
+ * Route that takes a connection by SNI before TLS is terminated. Served domains always terminate.
+ * Otherwise the best host pattern (exact, then `*.x`, then `*`; first in file order inside a tier)
+ * decides, and the route is returned only when it is pass-through. A missing or IP-literal SNI can
+ * only match `*`.
+ */
+export function selectSniRoute(routes: SiteRoute[], domains: string[], sni?: string): SiteRoute | undefined {
+  const name = sni?.toLowerCase();
+  if (name !== undefined && domains.some((d) => d.toLowerCase() === name)) return undefined;
+  const hit =
+    name === undefined
+      ? routes.find((r) => r.host === '*')
+      : [0, 1, 2].map((tier) => routes.find((r) => r.host !== undefined && hostTier(r.host) === tier && matchHostPattern(r.host, name))).find(Boolean);
+  return hit?.tlsMode === 'passthrough' ? hit : undefined;
 }
 /**
  * Path handed to the static/dynamic handlers. Without `root` it is unchanged; with `root` the route

@@ -238,3 +238,45 @@ test('wildcard hosts: bad patterns are rejected', () => {
   }
   assert.match(err('routes:\n  - host: nolisted.org\n'), /not one of the served domains/);
 });
+const PT = 'routes:\n  - type: proxy\n    upstream: gemini://up.example:1965\n    tls_mode: passthrough\n';
+test('tls_mode: passthrough parses with defaults and options', () => {
+  const r = parseConfigFile(`${PT}    host: "*.pt.test"\n    send_proxy_protocol: v2\n    proxy_fields: [client_ip, client_port, sni]\n    max_request_bytes: 2048\n    max_response_bytes: 4096\n`).routes[0];
+  assert.equal(r.tlsMode, 'passthrough');
+  assert.equal(r.maxRequestBytes, 2048);
+  assert.equal(r.maxResponseBytes, 4096);
+  assert.deepEqual(r.proxyFields, ['client_ip', 'client_port', 'sni']);
+  const d = parseConfigFile(`${PT}    host: a.pt.test\n`).routes[0];
+  assert.equal(d.maxRequestBytes, 16 * 1024 * 1024);
+  assert.equal(parseConfigFile('routes:\n  - type: proxy\n    upstream: gemini://x\n').routes[0].tlsMode, 'terminate');
+});
+test('tls_mode: passthrough rejections each have their own message', () => {
+  const bad: Array<[string, RegExp]> = [
+    [PT, /routes\[0\]\.host: required when tls_mode is passthrough/],
+    [`${PT}    host: a.test\n    path: /x\n`, /routes\[0\]\.path: not allowed when tls_mode is passthrough/],
+    [`${PT}    host: a.test\n    root: x\n`, /routes\[0\]\.root: not allowed/],
+    [`${PT}    host: a.test\n    tls_fingerprint: "${FP}"\n`, /routes\[0\]\.tls_fingerprint: not allowed when tls_mode is passthrough/],
+    [`${PT}    host: a.test\n    tls_insecure: true\n`, /routes\[0\]\.tls_insecure: not allowed when tls_mode is passthrough/],
+    [`${PT}    host: a.test\n    send_proxy_protocol: v2\n    proxy_fields: [tls_version]\n`, /proxy_fields\[0\]: "tls_version" is not available when tls_mode is passthrough/],
+    [`${PT}    host: a.test\n    send_proxy_protocol: v2\n    proxy_fields: [client_ip, tls_cipher]\n`, /proxy_fields\[1\]: "tls_cipher" is not available/],
+    [`${PT}    host: a.test\n    send_proxy_protocol: v2\n    proxy_fields: [client_cert_cn]\n`, /proxy_fields\[0\]: "client_cert_cn" is not available/],
+    [`${PT}    host: a.test\n    send_proxy_protocol: v2\n    proxy_fields: [client_cert_fingerprint]\n`, /proxy_fields\[0\]: "client_cert_fingerprint" is not available/],
+    [`${PT}    host: a.test\n    max_request_bytes: 10\n`, /max_request_bytes/],
+    [`${PT}    host: a.test\n    max_request_bytes: 536870913\n`, /max_request_bytes/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    max_request_bytes: 2048', /routes\[0\]\.max_request_bytes: only allowed when tls_mode is passthrough/],
+    ['routes:\n  - type: proxy\n    upstream: gemini://x\n    tls_mode: nope', /routes\[0\]\.tls_mode: must be terminate or passthrough/],
+    ['routes:\n  - type: static\n    tls_mode: passthrough', /routes\[0\]\.tls_mode: only allowed when type is proxy/],
+  ];
+  for (const [text, re] of bad) {
+    assert.throws(() => parseConfigFile(text), (e: unknown) => e instanceof ConfigError && re.test(e.message), `${text} -> ${re}`);
+  }
+});
+test('pass-through context checks', () => {
+  assert.match(err(`${PT}    host: example.org\n`), /routes\[0\]\.host: is a served domain/);
+  assert.match(err(`${PT}    host: "*.pt.test"\n  - host: "*.pt.test"\n    type: static\n`), /routes\[0\]\.host: is also used/);
+  assert.match(err(`${PT}    host: ext.test\n  - host: ext.test\n    type: static\n`), /is also used/);
+  assert.match(err(`${PT}    host: ext.test\n  - type: proxy\n    upstream: gemini://up.example\n    tls_mode: passthrough\n    host: ext.test\n`), /is also used/);
+  assert.match(err(`${PT.replace('up.example', 'localhost')}    host: ext.test\n`), /loop/);
+  assert.match(err('routes:\n  - host: ext.test\n    type: static\n'), /not one of the served domains/);
+  // allowed: exact external host, wildcard, catch-all, next to terminating routes
+  validateRoutes(parseConfigFile(`${PT}    host: ext.test\n  - host: "*.pt.test"\n    type: proxy\n    upstream: gemini://up.example\n    tls_mode: passthrough\n  - host: "*"\n    type: proxy\n    upstream: gemini://up.example\n    tls_mode: passthrough\n  - host: other.org\n    type: static\n`).routes, ctx);
+});

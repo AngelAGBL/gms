@@ -3,7 +3,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { ConfigError, normalizeFingerprint } from './common.ts';
-import { DEFAULT_PROXY_FIELDS, PROXY_FIELDS, V1_FIELDS, type ProxyField } from './proxy-fields.ts';
+import { DEFAULT_PROXY_FIELDS, PROXY_FIELDS, TERMINATION_ONLY, V1_FIELDS, type ProxyField } from './proxy-fields.ts';
+import { DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES, MAX_PASSTHROUGH_MAX_REQUEST_BYTES } from '../constants.ts';
 /** Config files larger than this are refused. */
 export const MAX_CONFIG_BYTES = 256 * 1024;
 export const MAX_ROUTES = 64;
@@ -14,6 +15,7 @@ export const MAX_UPSTREAM_MAX_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_UPSTREAM_PORT = 1965;
 export type RouteType = 'files' | 'static' | 'dynamic' | 'proxy';
 export type SendProxy = 'none' | 'v1' | 'v2';
+export type TlsMode = 'terminate' | 'passthrough';
 /** The `server:` section: every key is optional; env variables take precedence. */
 export interface FileServer {
   domains?: string[];
@@ -45,8 +47,12 @@ export interface FileRoute {
   /** Proxy only: pinned SHA-256 fingerprint (64 uppercase hex). */
   tlsFingerprint?: string;
   tlsInsecure: boolean;
+  /** Proxy only: `passthrough` relays the raw TLS stream chosen by SNI (no path rules, no Gemini). */
+  tlsMode: TlsMode;
   timeoutMs: number;
   maxResponseBytes: number;
+  /** Pass-through only: client->upstream byte cap (includes the replayed ClientHello). */
+  maxRequestBytes: number;
 }
 export interface FileConfig {
   server: FileServer;
@@ -185,7 +191,7 @@ function parseUpstream(v: unknown, src: string, key: string): { host: string; po
   }
   return { host, port };
 }
-const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'proxy_fields', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes'];
+const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'proxy_fields', 'tls_mode', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes', 'max_request_bytes'];
 function parseRoute(v: unknown, src: string, key: string): FileRoute {
   const o = asObject(v, src, key);
   checkKeys(o, ['host', 'path', 'type', 'root', ...PROXY_ONLY], src, key);
@@ -199,8 +205,10 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
     sendProxyProtocol: 'none',
     proxyFields: DEFAULT_PROXY_FIELDS,
     tlsInsecure: false,
+    tlsMode: 'terminate',
     timeoutMs: DEFAULT_UPSTREAM_TIMEOUT_MS,
     maxResponseBytes: DEFAULT_UPSTREAM_MAX_BYTES,
+    maxRequestBytes: DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES,
   };
   if (o.host !== undefined) {
     const h = asString(o.host, src, `${key}.host`, 255);
@@ -221,6 +229,20 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
     }
     route.sendProxyProtocol = o.send_proxy_protocol as SendProxy;
   }
+  if (o.tls_mode !== undefined) {
+    if (o.tls_mode !== 'terminate' && o.tls_mode !== 'passthrough') throw fail(src, `${key}.tls_mode`, 'must be terminate or passthrough');
+    route.tlsMode = o.tls_mode;
+  }
+  const passthrough = route.tlsMode === 'passthrough';
+  if (passthrough) {
+    if (route.host === undefined) throw fail(src, `${key}.host`, 'required when tls_mode is passthrough (the route is chosen by SNI)');
+    if (route.path !== '') throw fail(src, `${key}.path`, 'not allowed when tls_mode is passthrough (TLS is not decrypted, so paths cannot be matched)');
+    for (const k of ['tls_fingerprint', 'tls_insecure']) {
+      if (o[k] !== undefined) throw fail(src, `${key}.${k}`, 'not allowed when tls_mode is passthrough (the client talks TLS to the upstream directly)');
+    }
+  } else if (o.max_request_bytes !== undefined) {
+    throw fail(src, `${key}.max_request_bytes`, 'only allowed when tls_mode is passthrough');
+  }
   if (o.proxy_fields !== undefined) {
     const k = `${key}.proxy_fields`;
     if (route.sendProxyProtocol === 'none') throw fail(src, k, 'requires send_proxy_protocol: v1 or v2');
@@ -232,6 +254,9 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
       if (names.indexOf(f) !== i) throw fail(src, `${k}[${i}]`, `duplicate field "${f}"`);
       if (route.sendProxyProtocol === 'v1' && !V1_FIELDS.includes(f as ProxyField)) {
         throw fail(src, `${k}[${i}]`, `"${f}" needs send_proxy_protocol: v2 (v1 carries only ${V1_FIELDS.join(', ')})`);
+      }
+      if (passthrough && TERMINATION_ONLY.includes(f as ProxyField)) {
+        throw fail(src, `${k}[${i}]`, `"${f}" is not available when tls_mode is passthrough (TLS is not terminated)`);
       }
     });
     route.proxyFields = names as ProxyField[];
@@ -249,6 +274,9 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
   if (o.timeout_ms !== undefined) route.timeoutMs = asInt(o.timeout_ms, src, `${key}.timeout_ms`, 100, MAX_UPSTREAM_TIMEOUT_MS);
   if (o.max_response_bytes !== undefined) {
     route.maxResponseBytes = asInt(o.max_response_bytes, src, `${key}.max_response_bytes`, 1024, MAX_UPSTREAM_MAX_BYTES);
+  }
+  if (o.max_request_bytes !== undefined) {
+    route.maxRequestBytes = asInt(o.max_request_bytes, src, `${key}.max_request_bytes`, 1024, MAX_PASSTHROUGH_MAX_REQUEST_BYTES);
   }
   return route;
 }
