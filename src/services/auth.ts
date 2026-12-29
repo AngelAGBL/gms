@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type tls from 'tls';
 import { config, normalizeFingerprint } from '../config/server.ts';
+import { getEffectiveFingerprints } from './admins.ts';
 import { ADMIN_FAIL_WINDOW_MS, ADMIN_MAX_FAILS } from '../constants.ts';
 
 export { normalizeFingerprint };
@@ -58,6 +59,22 @@ export function authenticate(
   return fp
     ? { ok: false, reason: 'unauthorized', certPresented: true }
     : { ok: false, reason: 'no-credentials', certPresented: false };
+}
+
+export type EffectiveAuthResult = AuthResult & { fingerprint: string | null };
+
+/**
+ * Like `authenticate`, but accepts env fingerprints plus the stored admins (cached, fail
+ * closed when MongoDB is unavailable). `fingerprint` is the presented certificate, for
+ * `recordRejected`; never log it.
+ */
+export async function authenticateEffective(
+  args: { socket: Pick<tls.TLSSocket, 'getPeerCertificate'>; token?: string },
+  settings: AuthSettings = config
+): Promise<EffectiveAuthResult> {
+  const adminFingerprints = settings.adminEnabled ? await getEffectiveFingerprints() : settings.adminFingerprints;
+  const result = authenticate(args, { ...settings, adminFingerprints });
+  return { ...result, fingerprint: getCertFingerprint(args.socket) };
 }
 
 // --- Titan token failure rate limiter (per real client address) ---------------------------

@@ -7,7 +7,7 @@ import { getMimeType } from '../utils/mime.ts';
 import { t } from '../utils/i18n.ts';
 import { encodePathForUrl, sanitizeLabel, splitSafeSegments } from '../utils/safe-path.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
-import { audit, authenticate, getAudit } from '../services/auth.ts';
+import { audit, authenticateEffective, getAudit } from '../services/auth.ts';
 import {
   FileError,
   createFile,
@@ -21,6 +21,18 @@ import {
   statEntry,
   writeAtomic,
 } from '../services/files.ts';
+import {
+  AdminError,
+  addAdmin,
+  approveRejected,
+  getEffectiveEntries,
+  labelForFingerprint,
+  listAdmins,
+  listRejected,
+  recordRejected,
+  removeAdmin,
+} from '../services/admins.ts';
+import { safeEqual } from '../services/auth.ts';
 import { countComments, deleteCommentById, listAllComments } from '../services/comments.ts';
 
 const VIEW_LIMIT = 64 * 1024;
@@ -121,6 +133,8 @@ interface Ctx {
   base: string;
   address: string;
   hostname: string;
+  /** Fingerprint of the authenticated certificate (never logged or shown). */
+  fingerprint: string | null;
 }
 
 /**
@@ -144,24 +158,26 @@ export async function handleAdmin(
   const rest = pathname.split('/').filter((p) => p).slice(1);
 
   // Access is by client certificate only: its SHA-256 fingerprint must be in ADMIN_CERT_FINGERPRINTS.
-  const auth = authenticate({ socket });
+  const auth = await authenticateEffective({ socket });
   if (!auth.ok) {
+    if (auth.certPresented) recordRejected(auth.fingerprint);
     if (auth.reason === 'no-credentials') {
       return send(socket, StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Client certificate required');
     }
     return send(socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Certificate not authorised');
   }
 
-  const ctx: Ctx = { socket, base: '/admin', address: clientAddress, hostname };
+  const ctx: Ctx = { socket, base: '/admin', address: clientAddress, hostname, fingerprint: auth.fingerprint };
   try {
     await route(ctx, rest, input);
   } catch (error) {
     if (error instanceof InputError) return send(socket, StatusCode.BAD_REQUEST, t('err_bad'));
+    if (error instanceof AdminError) return adminErrorReply(socket, error);
     fileErrorReply(socket, error);
   }
 }
 
-const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel)$/;
+const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|uadd|udel|uapprove)$/;
 /** Suffix for redirects: the target page shows a result line for it. */
 const done = (action: string) => `?done-${action}`;
 /** Result line for a `?done-<action>` query (whitelisted, never echoes input). */
@@ -208,6 +224,7 @@ function navLinks(c: Ctx, skipDashboard = false): string[] {
     ...(skipDashboard ? [] : [`=> ${c.base}/ 🏠 ${t('dashboard')}`]),
     `=> ${c.base}/files/ 📁 ${t('files')}`,
     `=> ${c.base}/comments 💬 ${t('comments')}`,
+    `=> ${c.base}/users 👤 ${t('users')}`,
     `=> ${c.base}/status 📊 ${t('status')}`,
     `=> ${c.base}/log 🕘 ${t('log')}`,
     `=> ${c.base}/help ❓ ${t('help')}`,
@@ -226,6 +243,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/do/mkfile/ ➕ ${t('new_file')}`,
         ...sec('sec_comments'),
         `=> ${c.base}/comments 💬 ${t('comments')}`,
+        ...sec('sec_users'),
+        `=> ${c.base}/users 👤 ${t('users')}`,
         ...sec('sec_state'),
         `=> ${c.base}/status 📊 ${t('status')}`,
         `=> ${c.base}/log 🕘 ${t('log')}`,
@@ -240,6 +259,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return viewRaw(c, decodeParts(tail));
     case 'comments':
       return commentsPage(c, tail[0], input);
+    case 'users':
+      return usersPage(c, input);
     case 'status':
       return statusPage(c);
     case 'log':
@@ -374,6 +395,64 @@ function recordWrite(c: Ctx, action: string, rel: string) {
   audit(action, rel, 'cert', c.address);
 }
 
+/** Label of the signed-in admin, for `createdBy`. */
+async function actorLabel(c: Ctx): Promise<string> {
+  return c.fingerprint ? labelForFingerprint(c.fingerprint) : 'unknown';
+}
+/** Audit and log an admin-management action; only the label is recorded. */
+function recordAdminAudit(c: Ctx, action: string, label: string) {
+  logger.info(`Admin ${action}: ${label} via cert from ${c.address}`);
+  audit(action, `admin:${label}`, 'cert', c.address);
+}
+function adminErrorReply(socket: tls.TLSSocket, error: AdminError) {
+  switch (error.code) {
+    case 'DB':
+      return send(socket, StatusCode.TEMPORARY_FAILURE, t('err_db'));
+    case 'NOT_FOUND':
+      return send(socket, StatusCode.NOT_FOUND, t('err_notfound'));
+    case 'INVALID_FP':
+      return send(socket, StatusCode.BAD_REQUEST, t('err_admin_fp'));
+    case 'INVALID_LABEL':
+      return send(socket, StatusCode.BAD_REQUEST, t('err_admin_label'));
+    case 'DUPLICATE':
+      return send(socket, StatusCode.BAD_REQUEST, t('err_admin_dup'));
+    case 'LIMIT':
+      return send(socket, StatusCode.BAD_REQUEST, t('err_admin_limit'));
+    default:
+      return send(socket, StatusCode.BAD_REQUEST, t('err_admin_nomatch'));
+  }
+}
+async function usersPage(c: Ctx, input: string): Promise<void> {
+  let entries;
+  let dbDown = false;
+  try {
+    entries = await listAdmins();
+  } catch (error) {
+    if (!(error instanceof AdminError)) throw error;
+    dbDown = true;
+    entries = (await getEffectiveEntries()).filter((e) => e.root);
+  }
+  const lines = [...head(c, t('users')), t('users_intro'), '', ...flashLines(input)];
+  if (dbDown) lines.push(`⚠ ${t('err_db')}`, '');
+  lines.push(...sec('sec_admins'), '');
+  for (const e of entries) {
+    if (e.root) lines.push(`* ${t('user_root', e.fingerprint)}`);
+    else {
+      lines.push(`* ${t('user_row', L(e.label), e.fingerprint, e.createdAt?.toISOString() ?? '', L(e.createdBy))}`);
+      lines.push(`=> ${c.base}/do/udel/${encodeURIComponent(e.id ?? '')} 🗑 ${t('user_remove', L(e.label))}`);
+    }
+  }
+  lines.push(...sec('sec_actions'), `=> ${c.base}/do/uadd ➕ ${t('user_add')}`);
+  const rej = listRejected();
+  lines.push(...sec('sec_rejected'), t('rejected_intro', rej.length), '');
+  if (rej.length === 0) lines.push(t('rejected_none'));
+  for (const r of rej) {
+    lines.push(`* ${t('rejected_row', r.prefix, r.count, r.lastSeen.toISOString())}`);
+    lines.push(`=> ${c.base}/do/uapprove/${r.prefix} ✔ ${t('user_approve', r.prefix)}`);
+  }
+  lines.push(...navLinks(c));
+  page(c.socket, lines);
+}
 async function doAction(c: Ctx, action: string | undefined, pathParts: string[], rawInput: string): Promise<void> {
   const rel = action === 'cdel' ? '' : decodeParts(pathParts);
   const ask = (key: string, ...args: Array<string | number>) =>
@@ -431,6 +510,37 @@ async function doAction(c: Ctx, action: string | undefined, pathParts: string[],
       recordWrite(c, 'rm', rel);
       return redirect(`${c.base}/files/${enc(parentOf(rel))}${done('rm')}`);
     }
+    case 'uadd': {
+      if (!has) return ask('p_uadd');
+      const [fp = '', ...words] = value().trim().split(/\s+/);
+      const entry = await addAdmin(fp, words.join(' '), await actorLabel(c));
+      recordAdminAudit(c, 'admin-add', entry.label);
+      return redirect(`${c.base}/users${done('uadd')}`);
+    }
+    case 'udel': {
+      const id = pathParts[0] ?? '';
+      if (!/^[0-9a-f]{24}$/i.test(id)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+      const entry = (await listAdmins()).find((a) => a.id === id);
+      if (!entry) return send(c.socket, StatusCode.NOT_FOUND, t('err_notfound'));
+      if (c.fingerprint && safeEqual(entry.fingerprint, c.fingerprint)) {
+        return send(c.socket, StatusCode.BAD_REQUEST, t('err_admin_self'));
+      }
+      if (!has) return ask('p_udel', entry.label);
+      if (value() !== entry.label) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
+      await removeAdmin(id);
+      recordAdminAudit(c, 'admin-remove', entry.label);
+      return redirect(`${c.base}/users${done('udel')}`);
+    }
+    case 'uapprove': {
+      const prefix = (pathParts[0] ?? '').toUpperCase();
+      if (!/^[0-9A-F]{8}$/.test(prefix)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+      if (!has) return ask('p_uapprove', prefix);
+      const [typed = '', ...words] = value().trim().split(/\s+/);
+      if (typed.toUpperCase() !== prefix) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
+      const entry = await approveRejected(prefix, words.join(' '), await actorLabel(c));
+      recordAdminAudit(c, 'admin-approve', entry.label);
+      return redirect(`${c.base}/users${done('uapprove')}`);
+    }
     case 'cdel': {
       const id = pathParts[0] ?? '';
       if (!has) return ask('p_cdel');
@@ -465,6 +575,8 @@ async function commentsPage(c: Ctx, pageArg: string | undefined, input = ''): Pr
 async function statusPage(c: Ctx): Promise<void> {
   const [files, comments] = await Promise.all([sitePublicStats(), countComments()]);
   const yn = (b: boolean) => t(b ? 'yes' : 'no');
+  const effective = await getEffectiveEntries();
+  const adminCounts = { root: effective.filter((e) => e.root).length, stored: effective.filter((e) => !e.root).length };
   page(c.socket, [
     ...head(c, t('status')),
     ...sec('sec_server'),
@@ -477,6 +589,7 @@ async function statusPage(c: Ctx): Promise<void> {
     ...sec('sec_security'),
     `* ${t('st_titan', config.titanMaxSize, config.titanTimeoutMs)}`,
     `* ${t('st_auth', config.adminFingerprints.length, yn(config.adminToken !== ''))}`,
+    `* ${t('st_admins', adminCounts.root, adminCounts.stored)}`,
     ...sec('sec_data'),
     `* ${t('st_mongo', yn(database.isConnected()))}`,
     `* ${t('st_comments', comments)}`,

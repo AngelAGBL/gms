@@ -4,7 +4,8 @@ import { config } from '../config/server.ts';
 import { MAX_TITAN_CONCURRENT, REQUEST_TIMEOUT, StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
 import { SafePathError, encodePathForUrl, resolveSafePath } from '../utils/safe-path.ts';
-import { audit, authenticate, checkRate, recordFail } from '../services/auth.ts';
+import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
+import { recordRejected } from '../services/admins.ts';
 import { FileError, abortWrite, beginWrite, commitWrite, type PendingWrite } from '../services/files.ts';
 
 export interface TitanRequest {
@@ -205,13 +206,14 @@ export async function handleTitan(
       const wait = checkRate(clientAddress);
       if (wait > 0) return reply(StatusCode.SLOW_DOWN, String(wait));
     }
-    const auth = authenticate({ socket, token });
+    const auth = await authenticateEffective({ socket, token });
     if (!auth.ok) {
       if (auth.reason === 'disabled') return reply(StatusCode.PERMANENT_FAILURE, 'Titan is disabled');
       if (auth.reason === 'no-credentials') {
         return reply(StatusCode.CLIENT_CERTIFICATE_REQUIRED, 'Credentials required');
       }
       if (token !== undefined) recordFail(clientAddress);
+      if (isView && auth.certPresented) recordRejected(auth.fingerprint);
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
     if (req.size > config.titanMaxSize) {

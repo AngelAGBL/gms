@@ -59,6 +59,8 @@ export const config = {
   },
   titanMaxSize: parsePositiveInt(process.env.TITAN_MAX_SIZE, TITAN_DEFAULT_MAX_SIZE, TITAN_HARD_MAX_SIZE),
   titanTimeoutMs: parsePositiveInt(process.env.TITAN_TIMEOUT_MS, TITAN_DEFAULT_TIMEOUT_MS),
+  /** How long the stored-admin list is cached (revocation delay). */
+  adminsCacheTtlMs: parsePositiveInt(process.env.ADMINS_CACHE_TTL_MS, 5000, 60000),
   tls: {
     keyPath: process.env.TLS_KEY || 'server.key',
     certPath: process.env.TLS_CERT || 'server.crt',

@@ -1,0 +1,178 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { config } from '../src/config/server.ts';
+import {
+  AdminError, addAdmin, approveRejected, getEffectiveFingerprints, listAdmins, listRejected,
+  recordRejected, removeAdmin, setAdminStoreForTests, isValidLabel, MAX_REJECTED, MAX_STORED_ADMINS,
+  type AdminStore, type StoredAdmin,
+} from '../src/services/admins.ts';
+import { authenticateEffective } from '../src/services/auth.ts';
+
+const ENV_FP = 'AA'.repeat(32);
+const fp = (n: number) => n.toString(16).toUpperCase().padStart(2, '0').repeat(32);
+const saved = { fps: config.adminFingerprints, panel: config.adminPanelEnabled, enabled: config.adminEnabled, ttl: config.adminsCacheTtlMs };
+
+class FakeStore implements AdminStore {
+  docs: StoredAdmin[] = [];
+  mode: 'ok' | 'throw' | 'hang' = 'ok';
+  lists = 0;
+  private gate() {
+    if (this.mode === 'throw') return Promise.reject(new Error('down'));
+    if (this.mode === 'hang') return new Promise<never>(() => {});
+    return null;
+  }
+  async list() {
+    this.lists++;
+    return this.gate() ?? [...this.docs];
+  }
+  async insert(doc: Omit<StoredAdmin, 'id'>) {
+    const g = this.gate();
+    if (g) return g as never;
+    if (this.docs.some((d) => d.fingerprint === doc.fingerprint)) throw new AdminError('DUPLICATE');
+    const s = { ...doc, id: String(this.docs.length + 1).padStart(24, '0') };
+    this.docs.push(s);
+    return s;
+  }
+  async remove(id: string) {
+    const g = this.gate();
+    if (g) return g as never;
+    const n = this.docs.length;
+    this.docs = this.docs.filter((d) => d.id !== id);
+    return this.docs.length < n;
+  }
+}
+
+let store: FakeStore;
+beforeEach(() => {
+  config.adminFingerprints = [ENV_FP];
+  config.adminPanelEnabled = true;
+  config.adminEnabled = true;
+  config.adminsCacheTtlMs = 50;
+  store = new FakeStore();
+  setAdminStoreForTests(store);
+});
+afterEach(() => {
+  Object.assign(config, { adminFingerprints: saved.fps, adminPanelEnabled: saved.panel, adminEnabled: saved.enabled, adminsCacheTtlMs: saved.ttl });
+  setAdminStoreForTests(null);
+});
+const code = async (p: Promise<unknown>) => {
+  try { await p; } catch (e) { return (e as AdminError).code; }
+  return 'none';
+};
+
+test('label validation', () => {
+  assert.equal(isValidLabel('ok name'), true);
+  assert.equal(isValidLabel(''), false);
+  assert.equal(isValidLabel('x'.repeat(41)), false);
+  assert.equal(isValidLabel('a\nb'), false);
+});
+
+test('add accepts colons/lowercase, rejects invalid and duplicate fingerprints', async () => {
+  const colon = fp(1).match(/../g)!.join(':').toLowerCase();
+  const e = await addAdmin(colon, 'alice', 'root');
+  assert.equal(e.fingerprint, fp(1));
+  assert.equal(await code(addAdmin('zz', 'x', 'root')), 'INVALID_FP');
+  assert.equal(await code(addAdmin(fp(2), 'x'.repeat(41), 'root')), 'INVALID_LABEL');
+  assert.equal(await code(addAdmin(fp(1), 'dup', 'root')), 'DUPLICATE');
+  assert.equal(await code(addAdmin(ENV_FP, 'env', 'root')), 'DUPLICATE');
+  assert.equal((await addAdmin(fp(3), '', 'root')).label, 'admin');
+});
+
+test('stored admin limit', async () => {
+  for (let i = 0; i < MAX_STORED_ADMINS; i++) await addAdmin(fp(i + 10), `a${i}`, 'root');
+  assert.equal(await code(addAdmin(fp(200), 'over', 'root')), 'LIMIT');
+});
+
+test('env admins are listed as root and cannot be removed by id', async () => {
+  const list = await listAdmins();
+  assert.equal(list[0].root, true);
+  assert.equal(list[0].id, null);
+  assert.equal(await code(removeAdmin('000000000000000000000099')), 'NOT_FOUND');
+  assert.deepEqual(await getEffectiveFingerprints(), [ENV_FP]);
+});
+
+test('stored admins count only when the panel is enabled (no zero-admin state)', async () => {
+  await addAdmin(fp(1), 'alice', 'root');
+  assert.deepEqual(await getEffectiveFingerprints(), [ENV_FP, fp(1)]);
+  config.adminPanelEnabled = false;
+  config.adminFingerprints = [];
+  assert.deepEqual(await getEffectiveFingerprints(), []);
+  assert.equal(await code(addAdmin(fp(2), 'x', 'root')), 'NOT_FOUND');
+});
+
+test('cache: one store read per TTL, updated at once on add/remove', async () => {
+  await getEffectiveFingerprints();
+  await getEffectiveFingerprints();
+  assert.equal(store.lists, 1);
+  const e = await addAdmin(fp(1), 'alice', 'root');
+  assert.ok((await getEffectiveFingerprints()).includes(fp(1)));
+  await removeAdmin(e.id!);
+  assert.ok(!(await getEffectiveFingerprints()).includes(fp(1)));
+  await new Promise((r) => setTimeout(r, 70));
+  await getEffectiveFingerprints();
+  assert.ok(store.lists >= 2);
+});
+
+test('revocation made elsewhere is seen after the TTL', async () => {
+  await addAdmin(fp(1), 'alice', 'root');
+  store.docs = [];
+  assert.ok((await getEffectiveFingerprints()).includes(fp(1)));
+  await new Promise((r) => setTimeout(r, 70));
+  assert.ok(!(await getEffectiveFingerprints()).includes(fp(1)));
+});
+
+test('fail closed: throwing store drops stored admins, env keeps working', async () => {
+  await addAdmin(fp(1), 'alice', 'root');
+  store.mode = 'throw';
+  await new Promise((r) => setTimeout(r, 70));
+  assert.deepEqual(await getEffectiveFingerprints(), [ENV_FP]);
+  assert.equal(await code(listAdmins()), 'DB');
+  assert.equal(await code(addAdmin(fp(2), 'x', 'root')), 'DB');
+});
+
+test('fail closed: hanging store times out', { timeout: 10_000 }, async () => {
+  await addAdmin(fp(1), 'alice', 'root');
+  store.mode = 'hang';
+  await new Promise((r) => setTimeout(r, 70));
+  const t0 = Date.now();
+  assert.deepEqual(await getEffectiveFingerprints(), [ENV_FP]);
+  assert.ok(Date.now() - t0 < 4000);
+  assert.equal(await code(removeAdmin('000000000000000000000001')), 'DB');
+});
+
+test('authenticateEffective accepts stored admin and reports presented fingerprint', async () => {
+  await addAdmin(fp(1), 'alice', 'root');
+  const sock = (f: string) => ({ getPeerCertificate: () => ({ fingerprint256: f }) as never });
+  const ok = await authenticateEffective({ socket: sock(fp(1)) });
+  assert.equal(ok.ok, true);
+  const bad = await authenticateEffective({ socket: sock(fp(9)) });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.fingerprint, fp(9));
+});
+
+test('rejected ring is bounded at 20 and never auto-approves', async () => {
+  for (let i = 0; i < 30; i++) recordRejected(fp(i + 1), 1000 + i);
+  const list = listRejected();
+  assert.equal(list.length, MAX_REJECTED);
+  assert.ok(list.every((r) => r.prefix.length === 8));
+  assert.ok(!(await getEffectiveFingerprints()).includes(fp(30)));
+  assert.equal(store.docs.length, 0);
+  recordRejected(fp(30), 5000);
+  assert.equal(listRejected().find((r) => r.prefix === fp(30).slice(0, 8))!.count, 2);
+  recordRejected(null);
+  assert.equal(listRejected().length, MAX_REJECTED);
+});
+
+test('approve needs a prefix matching exactly one ring entry', async () => {
+  recordRejected(fp(1));
+  assert.equal(await code(approveRejected('DEADBEEF', 'x', 'root')), 'NO_MATCH');
+  assert.equal(await code(approveRejected('0101', 'x', 'root')), 'NO_MATCH');
+  const e = await approveRejected(fp(1).slice(0, 8).toLowerCase(), 'bob', 'root');
+  assert.equal(e.fingerprint, fp(1));
+  assert.equal(listRejected().length, 0);
+  assert.ok((await getEffectiveFingerprints()).includes(fp(1)));
+  const ambiguous = 'AB'.repeat(4);
+  recordRejected(ambiguous + 'C'.repeat(56));
+  recordRejected(ambiguous + 'D'.repeat(56));
+  assert.equal(await code(approveRejected(ambiguous, 'x', 'root')), 'NO_MATCH');
+});

@@ -1,4 +1,4 @@
-import { MongoClient, Db, Collection } from 'mongodb';
+import { MongoClient, Db, Collection, ObjectId } from 'mongodb';
 import logger from './logger.ts';
 
 export interface Comment {
@@ -8,10 +8,21 @@ export interface Comment {
   filePath: string;
 }
 
+export interface AdminDoc {
+  _id?: ObjectId;
+  label: string;
+  /** 64 uppercase hex chars (SHA-256 of the client certificate). Never log it. */
+  fingerprint: string;
+  createdAt: Date;
+  /** Label of the admin that created the entry, or `root` for env admins. */
+  createdBy: string;
+}
+
 class Database {
   private client: MongoClient | null = null;
   private db: Db | null = null;
   private commentsCollection: Collection<Comment> | null = null;
+  private adminsCollection: Collection<AdminDoc> | null = null;
 
   async connect(): Promise<void> {
     const mongoUrl = process.env.MONGO_URL || 'mongodb://mongo:27017';
@@ -25,6 +36,8 @@ class Database {
       
       // Create index for faster queries
       await this.commentsCollection.createIndex({ filePath: 1, timestamp: -1 });
+      this.adminsCollection = this.db.collection<AdminDoc>('admins');
+      await this.adminsCollection.createIndex({ fingerprint: 1 }, { unique: true });
       
       logger.info(`✓ Connected to MongoDB: ${dbName}`);
     } catch (error) {
@@ -39,6 +52,7 @@ class Database {
       this.client = null;
       this.db = null;
       this.commentsCollection = null;
+      this.adminsCollection = null;
       logger.info('Disconnected from MongoDB');
     }
   }
@@ -48,6 +62,13 @@ class Database {
       throw new Error('Database not connected');
     }
     return this.commentsCollection;
+  }
+
+  getAdminsCollection(): Collection<AdminDoc> {
+    if (!this.adminsCollection) {
+      throw new Error('Database not connected');
+    }
+    return this.adminsCollection;
   }
 
   isConnected(): boolean {
