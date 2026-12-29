@@ -41,7 +41,8 @@ export function isReservedPart(part: string): boolean {
  * True when `rel` lives under a root entry named like the admin prefix (any case). That prefix
  * (ADMIN_PATH, default `admin`) is the panel, so such content is never served.
  */
-export function isShadowedPath(rel: string, adminPath: string = config.adminPath): boolean {
+export function isShadowedPath(rel: string, adminPath: string | null = config.adminPanelDisabled ? null : config.adminPath): boolean {
+  if (adminPath === null) return false;
   return rel.split('/')[0].toLowerCase() === adminPath.toLowerCase();
 }
 export interface ResolveOptions {

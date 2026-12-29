@@ -111,10 +111,10 @@ const IMPORT_NAME_RE = /^[A-Za-z0-9._-]{1,100}\.tar\.xz$/;
  */
 export function classifyTitanPath(
   rel: string,
-  adminPath: string = config.adminPath
+  adminPath: string | null = config.adminPanelDisabled ? null : config.adminPath
 ): { kind: TitanPathKind; rel: string } {
   const parts = rel.split('/');
-  if (parts[0].toLowerCase() !== adminPath.toLowerCase()) return { kind: 'plain', rel };
+  if (adminPath === null || parts[0].toLowerCase() !== adminPath.toLowerCase()) return { kind: 'plain', rel };
   if (parts[0] === adminPath && parts[1] === 'view' && parts.length > 2) return { kind: 'view', rel: parts.slice(2).join('/') };
   if (
     parts[0] === adminPath &&

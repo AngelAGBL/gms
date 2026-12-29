@@ -16,3 +16,15 @@ test('ADMIN_PATH rejects empty and unsafe values with a clear error', () => {
     assert.throws(() => parseAdminPath(v), (e: unknown) => e instanceof ConfigError && /ADMIN_PATH/.test(e.message), JSON.stringify(v));
   }
 });
+
+test('with the panel disabled nothing is shadowed, classified as admin or reserved for import', async () => {
+  const { isShadowedPath } = await import('../src/utils/safe-path.ts');
+  const { classifyTitanPath } = await import('../src/handlers/titan.ts');
+  const { classifyImportPath } = await import('../src/services/import-tar.ts');
+  assert.equal(isShadowedPath('admin/x', null), false);
+  assert.equal(isShadowedPath('admin/x', 'admin'), true);
+  assert.deepEqual(classifyTitanPath('admin/view/x', null), { kind: 'plain', rel: 'admin/view/x' });
+  assert.deepEqual(classifyTitanPath('admin/import', null), { kind: 'plain', rel: 'admin/import' });
+  assert.equal(classifyImportPath('admin/a.gmi', { allowRoute: false, adminPath: null }).kind, 'ok');
+  assert.equal(classifyImportPath('admin/a.gmi', { allowRoute: false, adminPath: 'admin' }).kind, 'skip');
+});

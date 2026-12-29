@@ -17,7 +17,7 @@ import { attachPersistence, createMongoPersistence, flushLogs } from './services
 // Config-file routes are checked against the final domains, ADMIN_PATH and port before anything starts.
 try {
   setSiteRoutes(
-    validateRoutes(config.fileRoutes, { domains: config.allowedDomains, adminPath: config.adminPath, port: Number(config.port) })
+    validateRoutes(config.fileRoutes, { domains: config.allowedDomains, adminPath: config.adminPanelDisabled ? null : config.adminPath, port: Number(config.port) })
   );
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error;
@@ -108,19 +108,30 @@ for (const r of config.fileRoutes) {
     logger.warn(`⚠  Proxy route /${r.path} (${r.upstream?.host}:${r.upstream?.port}): tls_insecure is on, the upstream certificate is not verified`);
   }
 }
-logger.info(
-  `/${config.adminPath}: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
-    config.adminFingerprints.length
-  }). Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
-    config.adminToken ? 'yes' : 'no'
-  }, max size: ${config.titanMaxSize} bytes)`
-);
-if (!config.adminPanelEnabled) {
-  logger.warn(
-    `⚠  /${config.adminPath} is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
-      config.adminToken ? ` (ADMIN_TOKEN applies to Titan only and never opens /${config.adminPath})` : ''
-    }`
+if (config.adminPanelDisabled) {
+  logger.info(
+    `Admin panel: disabled by config (ADMIN_ENABLED / admin.enabled). Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
+      config.adminToken ? 'yes' : 'no'
+    }, max size: ${config.titanMaxSize} bytes)`
   );
+  if (config.adminFingerprints.length > 0) {
+    logger.warn('⚠  Admin panel is disabled: ADMIN_CERT_FINGERPRINTS only authorize plain Titan uploads');
+  }
+} else {
+  logger.info(
+    `/${config.adminPath}: ${config.adminPanelEnabled ? 'enabled' : 'disabled'} (client certificate only, fingerprints: ${
+      config.adminFingerprints.length
+    }). Titan: ${config.adminEnabled ? 'enabled' : 'disabled'} (token: ${
+      config.adminToken ? 'yes' : 'no'
+    }, max size: ${config.titanMaxSize} bytes)`
+  );
+  if (!config.adminPanelEnabled) {
+    logger.warn(
+      `⚠  /${config.adminPath} is disabled: set ADMIN_CERT_FINGERPRINTS to enable it${
+        config.adminToken ? ` (ADMIN_TOKEN applies to Titan only and never opens /${config.adminPath})` : ''
+      }`
+    );
+  }
 }
 const shutdown = async (signal: string) => {
   logger.info(`${signal} received, shutting down gracefully...`);

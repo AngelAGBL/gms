@@ -6,7 +6,8 @@ export type SiteRoute = FileRoute;
 export interface RouteContext {
   /** Final list of served domains. */
   domains: string[];
-  adminPath: string;
+  /** Admin panel prefix, or null when the panel is disabled (nothing reserved). */
+  adminPath: string | null;
   /** Port this server listens on. */
   port: number;
 }

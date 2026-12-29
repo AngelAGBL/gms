@@ -76,7 +76,7 @@ export async function handleRequest(
     // hold typed input (file contents), so only the path is logged.
     route = '/' + pathname;
     const panel = config.adminPath;
-    if (pathname === panel || pathname.startsWith(`${panel}/`)) {
+    if (!config.adminPanelDisabled && (pathname === panel || pathname.startsWith(`${panel}/`))) {
       adminPath = true;
       // The statistics page itself never changes the statistics.
       countable = !(pathname === `${panel}/stats` || pathname.startsWith(`${panel}/stats/`));

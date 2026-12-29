@@ -96,7 +96,7 @@ const isRouteName = (n: string) => n.startsWith('+') || /^\.(styles|matchers)\.(
  */
 export function classifyImportPath(
   raw: string,
-  opts: { allowRoute: boolean; isDir?: boolean; adminPath?: string }
+  opts: { allowRoute: boolean; isDir?: boolean; adminPath?: string | null }
 ): ImportPathResult {
   if (typeof raw !== 'string' || raw === '') return { kind: 'invalid', reason: 'EMPTY' };
   if (raw.startsWith('/')) return { kind: 'invalid', reason: 'ABSOLUTE' };
@@ -120,7 +120,8 @@ export function classifyImportPath(
   } catch {
     return { kind: 'invalid', reason: 'PATH' };
   }
-  if (segments[0].toLowerCase() === (opts.adminPath ?? config.adminPath).toLowerCase()) return { kind: 'skip', reason: 'ADMIN_ROOT', path: p };
+  const reserved = opts.adminPath !== undefined ? opts.adminPath : config.adminPanelDisabled ? null : config.adminPath;
+  if (reserved !== null && segments[0].toLowerCase() === reserved.toLowerCase()) return { kind: 'skip', reason: 'ADMIN_ROOT', path: p };
   if (segments.some((s) => s.startsWith(TMP_PREFIX))) return { kind: 'skip', reason: 'TEMP', path: p };
   if (!opts.allowRoute && segments.some(isRouteName)) return { kind: 'skip', reason: 'RESERVED_ROUTE', path: p };
   return { kind: 'ok', path: p, segments };
