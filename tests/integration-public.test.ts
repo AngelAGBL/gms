@@ -1,0 +1,85 @@
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { skip, haveOpenssl, makeCert, makeClient, startServer, type Server } from './helpers.ts';
+describe('public serving: static files, templates and dynamic routes', { skip }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-pub-'));
+  let srv: Server;
+  const { G } = makeClient('normal', () => srv);
+  const w = (rel: string, data: string | Buffer) => {
+    const f = path.join(srv.pub, rel);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, data);
+    return f;
+  };
+  const get = async (p: string) => {
+    const r = await G(p);
+    return { status: r.status, header: r.header, body: r.body.toString() };
+  };
+  before(async () => {
+    if (!haveOpenssl()) throw new Error('openssl is required for integration tests');
+    srv = await startServer({}, tmpRoot, 'main', makeCert(tmpRoot, 'server'));
+    w('page.gmi', 'old');
+    w('+page.gmi', 'plus wins');
+    w('tpl.hbs', 'year={{year}}');
+    w('tpl2.gmi', 'y2={{year}}');
+    w('only.hbs', 'only {{year}}');
+    fs.mkdirSync(path.join(srv.pub, 'dir'));
+    w('blob.bin', Buffer.from([0x00, 0x01]));
+    w('links/a.gmi', 'a');
+    w('links/b.gmi', 'b');
+    w('list.gmi', '{{{sortLinks "/links/a.gmi,A" "/missing.gmi,M"}}}\n{{{listGmiFiles "links"}}}\n{{{listGmiFiles "nope"}}}');
+    w('users/[id]/+index.ts', 'export default (ctx: any) => `id=${ctx.params.id}`;');
+    w('docs/+[...rest].ts', 'export default (ctx: any) => `rest=${ctx.params.rest}`;');
+    w('+hello.js', 'export default () => "hello one";');
+  });
+  after(async () => {
+    await srv?.stop();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+  const year = String(new Date().getFullYear());
+  test('+page.gmi wins over the literal file', async () => {
+    const r = await get('/page.gmi');
+    assert.equal(r.status, 20);
+    assert.equal(r.body, 'plus wins');
+  });
+  test('templates render, .hbs fallback works, directories and missing paths are 51', async () => {
+    assert.equal((await get('/tpl.hbs')).body, `year=${year}`);
+    assert.equal((await get('/tpl2.gmi')).body, `y2=${year}`);
+    assert.equal((await get('/only')).body, `only ${year}`);
+    assert.equal((await get('/dir')).status, 51);
+    assert.equal((await get('/missing')).status, 51);
+  });
+  test('non-template files are served unrendered', async () => {
+    const r = await G('/blob.bin');
+    assert.equal(r.status, 20);
+    assert.deepEqual([...r.body], [0x00, 0x01]);
+  });
+  test('link and listing helpers render', async () => {
+    const r = await get('/list.gmi');
+    assert.equal(r.status, 20);
+    assert.match(r.body, /=> \/links\/a\.gmi A \(/);
+    assert.match(r.body, /=> \/missing\.gmi M \(Thu Jan 01 1970\)/);
+    assert.match(r.body, /=> \/links\/a\.gmi a \(/);
+    assert.match(r.body, /=> \/links\/b\.gmi b \(/);
+  });
+  test('dynamic routes', async () => {
+    assert.equal((await get('/users/42/')).body, 'id=42');
+    assert.equal((await get('/docs/a/b')).body, 'rest=a/b');
+    assert.equal((await get('/hello')).body, 'hello one');
+  });
+  test('reserved names are not served', async () => {
+    assert.equal((await get('/+hello.js')).status, 51);
+    assert.equal((await get('/.styles.ts')).status, 51);
+  });
+  test('edited route modules and templates take effect on the next request', async () => {
+    const f = w('+hello.js', 'export default () => "hello two";');
+    const t = new Date(Date.now() + 5000);
+    fs.utimesSync(f, t, t);
+    assert.equal((await get('/hello')).body, 'hello two');
+    w('tpl.hbs', 'changed {{year}}');
+    assert.equal((await get('/tpl.hbs')).body, `changed ${year}`);
+  });
+});
