@@ -110,6 +110,8 @@ for (const mode of ['normal', 'proxy'] as const) {
         extra.push(untrusted, trusted);
         const blocked = await G('/index.gmi', {}, untrusted).then((r) => r.status, () => 0);
         assert.equal(blocked, 0);
+        // The child's log line can arrive after the socket is closed; poll briefly.
+        for (let i = 0; i < 40 && !/PROXY header from untrusted source/.test(untrusted.output()); i++) await sleep(50);
         assert.match(untrusted.output(), /PROXY header from untrusted source/);
         assert.equal((await G('/index.gmi', {}, trusted)).status, 20);
       });
