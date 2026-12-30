@@ -5,7 +5,9 @@ import { config } from '../config/server.ts';
 import type { StatsDoc } from '../config/database.ts';
 import {
   STATS_FLUSH_INTERVAL_MS,
+  STATS_MAX_CLIENTS_PER_DAY,
   STATS_MAX_ROUTES_PER_DAY,
+  STATS_TOP_CLIENTS,
   STATS_MAX_UNIQUE_PER_DAY,
   STATS_PERSIST_ROUTES,
   STATS_SAMPLE_INTERVAL_MS,
@@ -45,6 +47,8 @@ interface DayState {
   notFound: number;
   unique: Set<string>;
   uniqueOverflow: number;
+  /** Requests per real client address. Memory only: never persisted, never logged. Bounded. */
+  clients: Map<string, number>;
   /** Unique count persisted by an earlier run of the same day. */
   uniqueBase: number;
 }
@@ -93,6 +97,8 @@ export interface StatsSnapshot {
   status: Array<[string, number]>;
   sizes: Array<[string, number]>;
   routes: Array<[string, number]>;
+  /** Busiest client addresses (real IPs, in memory since the last start). */
+  clients: Array<[string, number]>;
   process: { now: Sample | null; rss: number[]; cpu: number[] };
   persistent: boolean;
 }
@@ -124,7 +130,7 @@ function addBucket(into: Bucket, from: Bucket): void {
 }
 const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
 export const dayStart = (key: string): number => Date.UTC(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6, 8));
-const emptyDay = (): DayState => ({ routes: new Map(), other: 0, notFound: 0, unique: new Set(), uniqueOverflow: 0, uniqueBase: 0 });
+const emptyDay = (): DayState => ({ routes: new Map(), other: 0, notFound: 0, unique: new Set(), uniqueOverflow: 0, clients: new Map(), uniqueBase: 0 });
 
 export interface CollectorOptions {
   now?: () => number;
@@ -204,6 +210,10 @@ export class StatsCollector {
 
   private countClient(ms: number, address: string): void {
     const day = this.dayFor(ms);
+    // Real address, memory only, for the "top client addresses" chart; capped per day.
+    if (day.clients.has(address) || day.clients.size < STATS_MAX_CLIENTS_PER_DAY) {
+      day.clients.set(address, (day.clients.get(address) ?? 0) + 1);
+    }
     const h = this.hashAddress(address);
     if (day.unique.has(h)) return;
     if (day.unique.size < STATS_MAX_UNIQUE_PER_DAY) day.unique.add(h);
@@ -333,6 +343,7 @@ export class StatsCollector {
     }
     // Routes and unique clients are per UTC day: today for 24h, the last N days otherwise.
     const routes = new Map<string, number>();
+    const clients = new Map<string, number>();
     let unique = 0;
     let atLeast = false;
     let other = 0;
@@ -341,6 +352,7 @@ export class StatsCollector {
       const d = this.days.get(dayKey(now - i * DAY));
       if (!d) continue;
       for (const [r, n] of d.routes) routes.set(r, (routes.get(r) ?? 0) + n);
+      for (const [a, n] of d.clients) clients.set(a, (clients.get(a) ?? 0) + n);
       other += d.other;
       notFound += d.notFound;
       unique += Math.max(d.uniqueBase, d.unique.size + d.uniqueOverflow);
@@ -362,6 +374,7 @@ export class StatsCollector {
       status: Object.entries(total.status).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
       sizes: SIZE_LABELS.map((l, i) => [l, total.sizes[i] ?? 0] as [string, number]),
       routes: top,
+      clients: [...clients].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, STATS_TOP_CLIENTS),
       process: {
         now: this.samples[this.samples.length - 1] ?? null,
         rss: downsample(recent.map((s) => s.rss), 48),

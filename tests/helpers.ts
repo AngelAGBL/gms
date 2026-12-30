@@ -71,6 +71,7 @@ export async function startServer(env: Record<string, string>, tmpRoot: string, 
       TLS_CERT: serverCert.cert,
       DOMAINS: 'localhost',
       LANGUAGE: 'en',
+      LOG_FILE: 'off',
       ...env,
     },
   });

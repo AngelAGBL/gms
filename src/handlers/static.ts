@@ -6,6 +6,7 @@ import { StatusCode } from '../constants.ts';
 import { getMimeType } from '../utils/mime.ts';
 import { detectCharset } from '../utils/charset.ts';
 import { getClientCertificate, getClientCertInfo } from '../utils/certificate.ts';
+import { normalizeFingerprint } from '../config/common.ts';
 import { renderTemplate } from '../templates/render.ts';
 import { registerHandlebarsHelpers } from '../templates/handlebars.ts';
 import { getComments, addComment, formatComments } from '../services/comments.ts';
@@ -110,7 +111,8 @@ async function handleCommentInteraction(
     return true;
   }
 
-  const saved = await addComment(commentKey, clientCert, commentText);
+  const fingerprint = normalizeFingerprint(getClientCertInfo(socket)?.fingerprint ?? '') ?? undefined;
+  const saved = await addComment(commentKey, clientCert, commentText, fingerprint);
   if (!saved) {
     socket.write(`${StatusCode.TEMPORARY_FAILURE} Could not save comment, try again\r\n`);
     socket.end();

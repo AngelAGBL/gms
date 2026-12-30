@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
     depends_on:
       - mongo
-    # The image runs as the non-root user `node` (1000:1000). It only writes to ./public, ./config/certs and /tmp.
+    # The image runs as the non-root user `node` (1000:1000). It only writes to ./public, ./config/certs, ./logs and /tmp.
     read_only: true
     tmpfs:
       - /tmp
@@ -53,5 +53,7 @@ services:
       # It lives inside ./config because a mount below the read-only ./config mount cannot be created
       # by the runtime (`mkdir /etc/gms/certs: Read-only file system`). Create it first: mkdir -p config/certs
       - ./config/certs:/etc/gms/certs:z
+      # Persistent log file (gms.log, rotated). Make it writable for uid 1000: mkdir -p logs && podman unshare chown 1000:1000 logs
+      - ./logs:/var/log/gms:z
     ports:
       - 1965:1965

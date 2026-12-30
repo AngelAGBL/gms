@@ -1,7 +1,7 @@
 import logger from '../../config/logger.ts';
 import { config } from '../../config/server.ts';
 import { database } from '../../config/database.ts';
-import { StatusCode } from '../../constants.ts';
+import { StatusCode, STATS_MAX_CLIENTS_PER_DAY } from '../../constants.ts';
 import { t } from '../../utils/i18n.ts';
 import { audit, getAudit } from '../../services/auth.ts';
 import { sitePublicStats } from '../../services/files.ts';
@@ -12,7 +12,8 @@ import { barRows, sparkline } from '../../utils/charts.ts';
 import { BackupError, backupName, isBackupBusy, startBackup, walkSite } from '../../services/backup.ts';
 import { PUBLIC_ROOT } from '../../utils/safe-path.ts';
 import { countComments } from '../../services/comments.ts';
-import { decodeInput, L, fenceSafe, send, page, type Ctx, formatSize, sec, navLinks, head } from './ui.ts';
+import { decodeInput, L, fenceSafe, send, page, type Ctx, formatSize, sec, navLinks, head, flashLines } from './ui.ts';
+import { isMaintenance } from '../../runtime/maintenance.ts';
 
 const startedAt = Date.now();
 
@@ -69,6 +70,21 @@ const block = (lines: string[]) => ['```', fenceSafe(lines.join('\n')), '```'];
 
 const BAR_WIDTH = 30;
 
+export function maintenancePage(c: Ctx, input = ''): void {
+  const on = isMaintenance();
+  page(c.socket, [
+    ...head(c, t('maintenance')),
+    '',
+    t('maint_intro'),
+    '',
+    ...flashLines(input),
+    on ? t('maint_state_on') : t('maint_state_off'),
+    '',
+    on ? `=> ${c.base}/do/maintenance/off ✅ ${t('maint_turn_off')}` : `=> ${c.base}/do/maintenance/on 🚧 ${t('maint_turn_on')}`,
+    ...navLinks(c),
+  ]);
+}
+
 export async function statsPage(c: Ctx, period: StatsPeriod): Promise<void> {
   const snap = getSnapshot(period);
   const [files, comments, admins] = await Promise.all([sitePublicStats(), countComments(), getEffectiveEntries()]);
@@ -80,6 +96,7 @@ export async function statsPage(c: Ctx, period: StatsPeriod): Promise<void> {
   };
   const requestRows = snap.series.map((p) => [label(p.t), p.requests] as [string, number]);
   const routeRows = snap.routes.map(([r, n]) => [r.length > 40 ? r.slice(0, 39) + '…' : r, n] as [string, number]).map(([r, n]) => [L(r), n] as [string, number]);
+  const clientRows = snap.clients.map(([a, n]) => [L(a), n] as [string, number]);
   const statusRows = snap.status.map(([code, n]) => [code === '0' ? t('stats_nostatus') : code, n] as [string, number]);
   const proc = snap.process;
   const mib = (b: number) => `${(b / 1048576).toFixed(1)} MiB`;
@@ -104,6 +121,9 @@ export async function statsPage(c: Ctx, period: StatsPeriod): Promise<void> {
     ...(statusRows.length ? block(barRows(statusRows, { width: BAR_WIDTH })) : [t('stats_none')]),
     ...sec('stats_sec_routes'),
     ...(routeRows.length ? block(barRows(routeRows, { width: BAR_WIDTH })) : [t('stats_none')]),
+    ...sec('stats_sec_clients'),
+    ...(clientRows.length ? block(barRows(clientRows, { width: BAR_WIDTH })) : [t('stats_none')]),
+    t('stats_clients_note', STATS_MAX_CLIENTS_PER_DAY),
     ...sec('stats_sec_sizes'),
     ...block(barRows(snap.sizes, { width: BAR_WIDTH })),
     ...sec('stats_sec_process'),

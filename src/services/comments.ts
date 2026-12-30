@@ -26,7 +26,8 @@ export async function getComments(filePath: string): Promise<Comment[]> {
 export async function addComment(
   filePath: string,
   username: string,
-  comment: string
+  comment: string,
+  fingerprint?: string
 ): Promise<boolean> {
   if (!database.isConnected()) return false;
   try {
@@ -35,7 +36,8 @@ export async function addComment(
       filePath,
       username: sanitize(username),
       comment: sanitize(comment),
-      timestamp: new Date()
+      timestamp: new Date(),
+      ...(fingerprint ? { fingerprint } : {})
     });
     logger.info(`Comment added for ${filePath} by ${sanitize(username)}`);
     return true;
@@ -45,6 +47,10 @@ export async function addComment(
   }
 }
 
+/** Short, stable author tag (` #3F9A21`) so equal certificate names can be told apart. */
+export function authorTag(fingerprint: string | undefined): string {
+  return fingerprint && /^[0-9A-F]{64}$/.test(fingerprint) ? ` #${fingerprint.slice(0, 6)}` : '';
+}
 export function formatComments(comments: Comment[]): string {
   if (!comments || comments.length === 0) {
     return '\nNo hay comentarios aún.\n';
@@ -67,7 +73,7 @@ export function formatComments(comments: Comment[]): string {
   for (const comment of comments) {
     const date = formatDate(comment.timestamp);
     // Sanitize again at render time to also neutralize any legacy data.
-    result += `\n👤 ${sanitize(comment.username)} - ${date}\n`;
+    result += `\n👤 ${sanitize(comment.username)}${authorTag(comment.fingerprint)} - ${date}\n`;
     result += `> ${sanitize(comment.comment)}\n`;
   }
   return result;

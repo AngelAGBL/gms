@@ -85,7 +85,7 @@ export interface Ctx {
   fingerprint: string | null;
 }
 
-const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|uadd|udel|uapprove|idiscard|iapply)$/;
+const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|maint|uadd|udel|uapprove|idiscard|iapply)$/;
 
 /** Suffix for redirects: the target page shows a result line for it. */
 export const done = (action: string) => `?done-${action}`;

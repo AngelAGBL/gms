@@ -2,7 +2,7 @@ import type tls from 'tls';
 import { StatusCode } from '../../constants.ts';
 import { t } from '../../utils/i18n.ts';
 import { AdminError, getEffectiveEntries, listAdmins, listRejected } from '../../services/admins.ts';
-import { countComments, listAllComments } from '../../services/comments.ts';
+import { authorTag, countComments, listAllComments } from '../../services/comments.ts';
 import { L, send, page, type Ctx, flashLines, sec, navLinks, head } from './ui.ts';
 
 const COMMENTS_PER_PAGE = 20;
@@ -67,7 +67,8 @@ export async function commentsPage(c: Ctx, pageArg: string | undefined, input = 
   if (items.length === 0) lines.push(t('no_comments'));
   for (const it of items) {
     const when = it.timestamp instanceof Date ? it.timestamp.toISOString() : '';
-    lines.push(`* ${L(it.username)} (${when}) /${L(it.filePath)}`, `> ${L(it.comment)}`);
+    lines.push(`* ${L(it.username)}${authorTag(it.fingerprint)} (${when}) /${L(it.filePath)}`, `> ${L(it.comment)}`);
+    if (it.fingerprint) lines.push(`  SHA-256: ${it.fingerprint}`);
     lines.push(`=> ${c.base}/do/cdel/${encodeURIComponent(it.id)} 🗑 ${t('delete_comment')}`, '');
   }
   if (pageNum > 0) lines.push(`=> ${c.base}/comments/${pageNum - 1} ${t('newer')}`);

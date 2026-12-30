@@ -85,6 +85,13 @@ export function parsePositiveInt(raw: string | undefined, fallback: number, max 
   return Math.min(n, max);
 }
 
+export const DEFAULT_LOG_FILE = '/var/log/gms/gms.log';
+/** LOG_FILE: unset gives the standard path; `off`, `false`, `none` or `0` disable file logging. */
+export function parseLogFile(raw: string | undefined): string | null {
+  const v = raw?.trim();
+  if (v === undefined || v === '') return DEFAULT_LOG_FILE;
+  return ['off', 'false', 'none', '0'].includes(v.toLowerCase()) ? null : v;
+}
 /** TLS_RELOAD_INTERVAL_MS: "0" disables; otherwise 100..3600000 ms (default 10000). */
 export function parseReloadInterval(raw: string | undefined): number {
   if (raw !== undefined && raw.trim() === '0') return 0;
@@ -197,6 +204,11 @@ export const config = {
   proxyTrustedSources: proxyTrusted.valid > 0 || proxyTrusted.invalid > 0 ? proxyTrusted : null,
   /** IANA timezone for log timestamps (e.g. "America/Mexico_City"). */
   logTimezone: process.env.LOG_TIMEZONE || process.env.TZ || 'UTC',
+  /** LOG_FILE: path of the persistent log file; `off` (or `false`/`none`) disables it. */
+  logFile: parseLogFile(process.env.LOG_FILE),
+  /** Rotate when the file reaches this size (default 10 MiB) and keep this many old files (default 5). */
+  logMaxBytes: parsePositiveInt(process.env.LOG_MAX_BYTES, 10 * 1024 * 1024, 1024 ** 3),
+  logMaxFiles: parsePositiveInt(process.env.LOG_MAX_FILES, 5, 100),
   /** Shared secret for Titan only (empty = unset or too short). Never log it. */
   adminToken,
   /** Authorized client certificate SHA-256 fingerprints (uppercase hex), for the admin panel and Titan. */

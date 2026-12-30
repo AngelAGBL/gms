@@ -65,7 +65,7 @@ describe('stats collector', () => {
     assert.ok(!s.routes.some(([r]) => r === '/missing-1' || r === '/err'));
     assert.ok(s.routes.length <= 12);
   });
-  test('unique clients: per day, capped, no raw address anywhere', () => {
+  test('unique clients: per day, capped; raw addresses only in the in-memory top list', () => {
     const { c } = make();
     c.recordRequest(req('203.0.113.7'));
     c.recordRequest(req('203.0.113.7'));
@@ -73,13 +73,16 @@ describe('stats collector', () => {
     let s = c.getSnapshot('24h');
     assert.equal(s.totals.unique, 2);
     assert.equal(s.totals.uniqueAtLeast, false);
-    const json = JSON.stringify(s);
+    // Real addresses appear only in `clients` (memory), nowhere else in the snapshot.
+    const { clients, ...rest } = s;
+    assert.deepEqual(clients, [['203.0.113.7', 2], ['2001:db8::1', 1]]);
+    const json = JSON.stringify(rest);
     assert.ok(!json.includes('203.0.113.7') && !json.includes('2001:db8'));
     for (let i = 0; i < 5100; i++) c.recordRequest(req(`10.0.${i >> 8}.${i & 255}`));
     s = c.getSnapshot('24h');
     assert.ok(s.totals.unique >= 5000);
     assert.equal(s.totals.uniqueAtLeast, true);
-    assert.ok(!JSON.stringify(s).includes('10.0.'));
+    assert.ok(!JSON.stringify({ ...s, clients: [] }).includes('10.0.'));
   });
   test('7d and 30d series are daily and sum hourly buckets', () => {
     const { c, advance } = make();

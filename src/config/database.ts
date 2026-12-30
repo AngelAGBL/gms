@@ -9,6 +9,8 @@ export interface Comment {
   comment: string;
   timestamp: Date;
   filePath: string;
+  /** SHA-256 of the author's client certificate (64 uppercase hex). Absent on old comments. Never log it. */
+  fingerprint?: string;
 }
 
 export interface AdminDoc {

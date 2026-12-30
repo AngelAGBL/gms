@@ -45,6 +45,21 @@ const DICT: Record<string, [string, string]> = {
   done_mv: ['Movido o renombrado.', 'Moved or renamed.'],
   done_rm: ['Borrado.', 'Deleted.'],
   done_cdel: ['Comentario borrado.', 'Comment deleted.'],
+  done_maint: ['Modo mantenimiento actualizado.', 'Maintenance mode updated.'],
+  maintenance: ['Mantenimiento', 'Maintenance'],
+  maint_intro: [
+    'En modo mantenimiento todas las rutas muestran la página «En mantenimiento», excepto /.well-known. Este panel y Titan siguen disponibles. El modo vive en memoria: reiniciar el servidor lo desactiva.',
+    'In maintenance mode every path shows the "Under maintenance" page, except /.well-known. This panel and Titan stay available. The mode lives in memory: restarting the server turns it off.',
+  ],
+  maint_state_on: ['Estado: ACTIVADO 🚧', 'State: ON 🚧'],
+  maint_state_off: ['Estado: desactivado', 'State: off'],
+  maint_turn_on: ['Activar modo mantenimiento', 'Turn maintenance mode on'],
+  maint_turn_off: ['Desactivar modo mantenimiento', 'Turn maintenance mode off'],
+  stats_sec_clients: ['Direcciones con más consultas', 'Top client addresses'],
+  stats_clients_note: [
+    'Direcciones IP reales, solo en memoria (se pierden al reiniciar, nunca se guardan en MongoDB ni en logs). Cubre desde el último arranque; hasta {0} direcciones por día.',
+    'Real IP addresses, kept in memory only (lost on restart, never written to MongoDB or logs). Covers the time since the last start; up to {0} addresses per day.',
+  ],
   empty_dir: ['(vacío)', '(empty)'],
   file_title: ['Archivo: /{0}', 'File: /{0}'],
   view_dl_note: [

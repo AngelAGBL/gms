@@ -4,6 +4,7 @@ import { isShadowedPath } from '../../utils/safe-path.ts';
 import { FileError, appendLine, createFile, makeDir, moveEntry, removeEntry, statEntry, writeAtomic } from '../../services/files.ts';
 import { addAdmin, approveRejected, APPROVE_PREFIX_LEN, listAdmins, removeAdmin } from '../../services/admins.ts';
 import { safeEqual } from '../../services/auth.ts';
+import { setMaintenance } from '../../runtime/maintenance.ts';
 import { deleteCommentById } from '../../services/comments.ts';
 import { InputError, decodeParts, decodeInput, parentOf, baseName, join, enc, L, send, type Ctx, done, recordWrite, actorLabel, recordAdminAudit } from './ui.ts';
 
@@ -44,6 +45,12 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
       }
       recordWrite(c, 'append', rel);
       return redirect(`${c.base}/files/${enc(rel)}${done('append')}`);
+    }
+    case 'maintenance': {
+      if (rel !== 'on' && rel !== 'off') throw new InputError('path');
+      setMaintenance(rel === 'on');
+      recordAdminAudit(c, 'maintenance', rel);
+      return redirect(`${c.base}/maintenance${done('maint')}`);
     }
     case 'mkfile':
     case 'mkdir': {

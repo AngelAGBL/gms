@@ -14,7 +14,7 @@ import { InputError, decodeParts, send, page, type Ctx, flashLines, sec, navLink
 import { filesPage, viewRaw } from './admin/files.ts';
 import { doAction } from './admin/actions.ts';
 import { usersPage, commentsPage, adminErrorReply } from './admin/accounts.ts';
-import { statusPage, logPage, statsPage, backupPage, backupDownload, helpPage } from './admin/monitoring.ts';
+import { maintenancePage, statusPage, logPage, statsPage, backupPage, backupDownload, helpPage } from './admin/monitoring.ts';
 
 function fileErrorReply(socket: tls.TLSSocket, error: unknown) {
   if (error instanceof FileError) {
@@ -96,6 +96,7 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
         `=> ${c.base}/logs/ 📜 ${t('logs')}`,
         ...sec('sec_state'),
         `=> ${c.base}/stats 📈 ${t('stats')}`,
+        `=> ${c.base}/maintenance 🚧 ${t('maintenance')}`,
         `=> ${c.base}/backup 💾 ${t('backup')}`,
         `=> ${c.base}/import 📥 ${t('import')}`,
         `=> ${c.base}/status 📊 ${t('status')}`,
@@ -126,6 +127,8 @@ async function route(c: Ctx, rest: string[], input: string): Promise<void> {
       return backupDownload(c, input);
     case 'import':
       return handleImport(importCtx(c), tail, input);
+    case 'maintenance':
+      return maintenancePage(c, input);
     case 'status':
       return statusPage(c);
     case 'log':

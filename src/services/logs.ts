@@ -93,9 +93,9 @@ export function ingest(entry: LogEntry): void {
   }
 }
 
-/** Parses one pino JSON line (or plain text), redacts it and ingests it. */
-export function ingestLine(line: string): void {
-  if (!line.trim()) return;
+/** Parses one pino JSON line (or plain text) into a redacted entry; null for an empty line. */
+export function parseLogLine(line: string): LogEntry | null {
+  if (!line.trim()) return null;
   let level = 30;
   let time = '';
   let msg = line;
@@ -108,7 +108,12 @@ export function ingestLine(line: string): void {
     /* not JSON: keep as an info line */
   }
   if (!time) time = new Date().toISOString();
-  ingest({ ts: new Date(), time: redactLogText(time), level, msg: redactLogText(msg) });
+  return { ts: new Date(), time: redactLogText(time), level, msg: redactLogText(msg) };
+}
+/** Parses one pino JSON line (or plain text), redacts it and ingests it. */
+export function ingestLine(line: string): void {
+  const entry = parseLogLine(line);
+  if (entry) ingest(entry);
 }
 
 /** Writable for pino.multistream: one JSON line per write. */

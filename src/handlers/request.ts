@@ -8,6 +8,7 @@ import { config } from '../config/server.ts';
 import { isReservedPart } from '../utils/safe-path.ts';
 import { proxyToUpstream } from '../runtime/upstream.ts';
 import { getSiteRoutes, matchSiteRoute, matchWildcardRoute, rewritePath } from '../runtime/site-routes.ts';
+import { isMaintenance, isMaintenanceExempt, MAINTENANCE_PAGE } from '../runtime/maintenance.ts';
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
@@ -96,6 +97,11 @@ export async function handleRequest(
       const quiet = pathname === `${panel}/logs` || pathname.startsWith(`${panel}/logs/`);
       (quiet ? logger.debug : logger.info).call(logger, `Admin request: /${redactAdminPath(pathname)} from ${clientAddress}`);
       await handleAdmin(socket as tls.TLSSocket, pathname, input, clientAddress, hostname);
+      return;
+    }
+    // Maintenance mode: everything except /.well-known (and the admin panel above) gets the page.
+    if (isMaintenance() && !isMaintenanceExempt(pathname)) {
+      socket.write(`${StatusCode.SUCCESS} text/gemini; charset=utf-8; lang=${config.lang}\r\n${MAINTENANCE_PAGE}`);
       return;
     }
     // Config-file routes (first match wins) pick the handler and may map the path under a root.

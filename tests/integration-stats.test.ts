@@ -60,11 +60,12 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.match((await G('/admin/help', cert(rootCert))).body.toString(), /\/admin\/stats/);
     });
 
-    test('the page contains no address, fingerprint or token', async () => {
+    test('the page shows client addresses (memory only) but no fingerprint or token', async () => {
       await G('/another');
       const body = (await stats('/30d')).body.toString();
       const hex = rootCert.fp.replace(/:/g, '');
-      for (const secret of ['127.0.0.1', '198.51.100.', '::1', rootCert.fp, hex, hex.toLowerCase(), TOKEN]) {
+      assert.match(body, /Top client addresses/);
+      for (const secret of [rootCert.fp, hex, hex.toLowerCase(), TOKEN]) {
         assert.ok(!body.includes(secret), `leaked ${secret}`);
       }
     });
