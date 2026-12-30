@@ -284,6 +284,9 @@ Both settings can also be set in the `admin:` section of the config file (`admin
 - `ADMIN_CODE_EDIT` - `true` or `false` (anything else stops startup). The switch that lets root administrators write route and code files (`+name`, `.styles.*`, `.matchers.*`) from the panel, Titan and import. `false` stops everyone, root included (default: `true`; config file `admin.code_edit`). See "Code files" under Admin panel
 - `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `/etc/gms/certs/server.key` / `/etc/gms/certs/server.crt`, one directory). If neither file exists at startup, a self-signed pair is generated there and a warning is logged; see [TLS certificate reload](#tls-certificate-reload). An old `server.key` / `server.crt` pair in the working directory is still used when no variable is set and the new default files do not exist (a warning asks you to move it)
 - `STATS_RETENTION_DAYS` - Days of hourly and daily statistics kept, in memory and in MongoDB (default: `30`, max `90`)
+- `STATIC_TEMPLATE_MAX_BYTES` - Largest `.gmi`/`.hbs` rendered in memory; bigger ones are streamed unrendered with a warning (default: `4194304`, max 64 MiB)
+- `STATIC_IDLE_TIMEOUT_MS` - A static file transfer is cut when the client does not read for this long (default: `30000`, min `1000`, max `600000`)
+- `STATIC_MAX_MS` - Maximum total time of one static file transfer (default: `600000`, min `1000`, max `3600000`)
 - `BACKUP_MAX_BYTES` - Largest site (uncompressed) and largest archive the backup will handle (default: `1073741824`, max 16 GiB)
 - `BACKUP_TIMEOUT_MS` - Time cap of one backup (default: `600000`, max `3600000`)
 - `BACKUP_CONFIRM_BYTES` - Above this uncompressed size the backup asks for `yes` first (default: `104857600`)
@@ -660,6 +663,7 @@ podman run -d --rm --name gms-test-mongo -p 27018:27017 docker.io/library/mongo
 TEST_MONGO_URL=mongodb://127.0.0.1:27018 npm test   # also runs the server in normal and PROXY modes (needs openssl)
 podman stop gms-test-mongo
 ```
+`tests/integration-static-stream.test.ts` covers static file streaming (64 MiB hash, memory, disconnect, stalled client, truncation, template cap).
 `tests/integration-code.test.ts` covers the root-only code files (panel, Titan, import, switch off, every stored role, token).
 The tests pass explicit `TLS_KEY` / `TLS_CERT` (generated with `openssl`), so they never touch `/etc/gms/certs`.
 
@@ -669,7 +673,10 @@ Place your files in the `public/` directory:
 
 - `.gmi` files are processed with Handlebars
 - `.hbs` files are also processed as templates
-- Other files are served as-is
+- Other files are served as-is, streamed from disk in 64 KiB chunks with backpressure, so a large file does not sit in memory (memory use is independent of file size; 4 concurrent 64 MiB downloads grew the server by about 40 MiB, against about 445 MiB when files were read whole)
+- Templates are rendered in memory, so they have a size cap (`STATIC_TEMPLATE_MAX_BYTES`, default 4 MiB). A `.gmi`/`.hbs` file above it is not rendered: it is streamed as-is (templating tags and comments untouched) and a warning is logged
+- The charset of a streamed text file is detected from its first 64 KiB. Files up to that size get the same result as before; for larger ones, invalid bytes beyond the first 64 KiB are not seen
+- A transfer is dropped when the client stops reading for `STATIC_IDLE_TIMEOUT_MS` or the whole transfer exceeds `STATIC_MAX_MS`. If the file shrinks while being sent, the connection is dropped instead of ending normally
 - Directory index: `index.gmi` or `ìndex.ts`
 
 ## Dynamic Routes

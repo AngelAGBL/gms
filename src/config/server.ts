@@ -247,6 +247,10 @@ export const config = {
   logsReauthMs: Math.max(1000, parsePositiveInt(process.env.LOGS_REAUTH_MS, 30_000, 300_000)),
   /** Days of hourly/daily statistics kept (memory and MongoDB TTL). */
   statsRetentionDays: parsePositiveInt(process.env.STATS_RETENTION_DAYS, 30, 90),
+  /** Static files: largest .gmi/.hbs rendered in memory (bigger ones stream unrendered), and streaming time limits. */
+  staticTemplateMaxBytes: parsePositiveInt(process.env.STATIC_TEMPLATE_MAX_BYTES, 4 * 1024 * 1024, 64 * 1024 * 1024),
+  staticIdleTimeoutMs: Math.max(1000, parsePositiveInt(process.env.STATIC_IDLE_TIMEOUT_MS, 30_000, 600_000)),
+  staticMaxMs: Math.max(1000, parsePositiveInt(process.env.STATIC_MAX_MS, 600_000, 3_600_000)),
   /** Site backup (tar.xz): max source and compressed bytes, time cap, and size above which a confirmation is asked. */
   backupMaxBytes: parsePositiveInt(process.env.BACKUP_MAX_BYTES, 1024 ** 3, 16 * 1024 ** 3),
   backupTimeoutMs: parsePositiveInt(process.env.BACKUP_TIMEOUT_MS, 600_000, 3_600_000),

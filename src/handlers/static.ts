@@ -1,5 +1,7 @@
 import fs from 'fs';
+import type { FileHandle } from 'fs/promises';
 import path from 'path';
+import type tls from 'tls';
 import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
@@ -194,18 +196,106 @@ async function renderContent(
     return contentStr; // Serve raw content as a last resort.
   }
 }
-/** Builds the Gemini content-type meta string for a response. */
-function buildContentType(mimeType: string, buffer: Buffer): string {
+/** Builds the Gemini content-type meta string for a response. `sample` is the file start (or all of it). */
+function buildContentType(mimeType: string, sample: Buffer): string {
   let contentType = mimeType;
-  const charset = detectCharset(buffer, mimeType);
+  const charset = detectCharset(sample, mimeType);
   if (charset) contentType += `; charset=${charset}`;
   if (mimeType === 'text/gemini') contentType += `; lang=${config.lang}`;
   return contentType;
 }
 
+/** Chunk size of streamed files. */
+const STREAM_CHUNK_BYTES = 64 * 1024;
+/**
+ * Bytes of a streamed file used to detect its charset. Files up to this size get exactly the same
+ * result as before; for larger text files only the start decides (a UTF-8 sequence cut by the
+ * sample end is ignored, but invalid bytes further on are not seen).
+ */
+export const CHARSET_SAMPLE_BYTES = 64 * 1024;
+
+/** Drops an incomplete UTF-8 sequence at the end of a sample cut from a longer file. */
+function trimPartialUtf8(sample: Buffer): Buffer {
+  let i = sample.length - 1;
+  for (let back = 0; back < 4 && i >= 0; back++, i--) {
+    const b = sample[i]!;
+    if ((b & 0xc0) === 0x80) continue; // continuation byte, keep looking for the lead byte
+    const need = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    return need > sample.length - i ? sample.subarray(0, i) : sample;
+  }
+  return sample;
+}
+
+/**
+ * Sends `size` bytes of an open file with backpressure, then ends the socket output. The stream and
+ * file descriptor are closed on completion, client disconnect, socket error, idle or total timeout.
+ * Resolves when done; never rejects. A file that shrinks while being read destroys the socket so
+ * the client sees a truncated transfer instead of a normal end.
+ */
+function streamFile(gemini: GeminiSocket, fh: FileHandle, size: number, fullPath: string): Promise<void> {
+  // Real connections are TLS sockets; the narrow GeminiSocket type does not expose events.
+  const socket = gemini as unknown as tls.TLSSocket;
+  const stream = fs.createReadStream('', {
+    fd: fh,
+    start: 0,
+    end: size - 1,
+    highWaterMark: STREAM_CHUNK_BYTES,
+    autoClose: true,
+  });
+  return new Promise<void>((resolve) => {
+    let sent = 0;
+    let done = false;
+    let idle: NodeJS.Timeout | undefined;
+    const total = setTimeout(() => finish('total time limit reached', true), config.staticMaxMs);
+    const armIdle = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => finish('client stopped reading', true), config.staticIdleTimeoutMs);
+    };
+    function finish(reason: string | null, abort: boolean, level: 'debug' | 'error' | 'warn' = 'debug') {
+      if (done) return;
+      done = true;
+      clearTimeout(total);
+      clearTimeout(idle);
+      socket.off('close', onClose);
+      socket.off('drain', onDrain);
+      stream.destroy();
+      if (abort && !socket.destroyed) socket.destroy();
+      if (reason) logger[level](`Static file ${fullPath}: ${reason}`);
+      resolve();
+    }
+    const onClose = () => finish('client disconnected', false);
+    const onDrain = () => {
+      clearTimeout(idle);
+      if (!done) stream.resume();
+    };
+    socket.on('close', onClose);
+    stream.on('data', (chunk: string | Buffer) => {
+      if (done) return;
+      sent += chunk.length;
+      if (!socket.write(chunk)) {
+        stream.pause();
+        armIdle();
+        socket.once('drain', onDrain);
+      }
+    });
+    stream.on('error', (error) => finish(`read error: ${error}`, true, 'error'));
+    stream.on('end', () => {
+      if (done) return;
+      if (sent < size) {
+        finish(`file shrank while serving (${sent} of ${size} bytes sent)`, true, 'warn');
+        return;
+      }
+      // Let the buffered tail flush before reporting completion, still bounded by the idle timer.
+      armIdle();
+      socket.end(() => finish(null, false));
+    });
+  });
+}
+
 /**
  * Serves a static file from the public directory, with `+page.gmi` priority,
- * Handlebars templating, and the comments system.
+ * Handlebars templating, and the comments system. Templates (`.gmi`/`.hbs`) up to
+ * STATIC_TEMPLATE_MAX_BYTES are rendered in memory; bigger ones and every other file are streamed.
  *
  * @returns true if the request was handled, false to fall through to a 51.
  */
@@ -218,46 +308,86 @@ export async function serveStaticFile(
   const originalPathname = pathname;
   const resolved = await resolveStaticFile(pathname);
   if (!resolved) return false;
-
   const { fullPath } = resolved;
   const commentKey = resolved.pathname;
-
-  let rawContent: Buffer;
+  const isTemplate = fullPath.endsWith('.hbs') || fullPath.endsWith('.gmi');
+  const mimeType = getMimeType(fullPath);
+  let rawContent: Buffer | undefined;
+  let fh: FileHandle | undefined;
+  let size = 0;
   try {
-    rawContent = await fs.promises.readFile(fullPath);
+    fh = await fs.promises.open(fullPath, 'r');
+    // One fstat on the open descriptor decides the path, so the size matches what is read.
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      await fh.close();
+      return false;
+    }
+    size = st.size;
+    if (isTemplate && size <= config.staticTemplateMaxBytes) {
+      rawContent = await fh.readFile();
+      await fh.close();
+      fh = undefined;
+    } else if (isTemplate) {
+      logger.warn(
+        `Template ${fullPath} is ${size} bytes (limit ${config.staticTemplateMaxBytes}): served as plain text without rendering`
+      );
+    }
   } catch (error) {
+    await fh?.close().catch(() => {});
     logger.error(`Error reading file ${fullPath}: ${error}`);
     return false;
   }
 
-  const isTemplate = fullPath.endsWith('.hbs') || fullPath.endsWith('.gmi');
-  const contentStr = isTemplate ? rawContent.toString('utf-8') : '';
-
-  // Comment interactions only apply to comment-enabled .gmi templates.
-  if (
-    isTemplate &&
-    (await handleCommentInteraction(socket, commentKey, originalPathname, input, contentStr))
-  ) {
+  if (!rawContent) {
+    // Streaming path: only a start sample is read for the charset.
+    const file = fh!;
+    let header: string;
+    try {
+      let sample: Buffer = Buffer.alloc(0);
+      if (size > 0) {
+        const buf: Buffer = Buffer.alloc(Math.min(size, CHARSET_SAMPLE_BYTES));
+        const { bytesRead } = await file.read(buf, 0, buf.length, 0);
+        sample = buf.subarray(0, bytesRead);
+        if (size > CHARSET_SAMPLE_BYTES) sample = trimPartialUtf8(sample);
+      }
+      header = `${StatusCode.SUCCESS} ${buildContentType(mimeType, sample)}\r\n`;
+    } catch (error) {
+      await file.close().catch(() => {});
+      logger.error(`Error reading file ${fullPath}: ${error}`);
+      return false;
+    }
+    if (socket.destroyed) {
+      await file.close().catch(() => {});
+      return true;
+    }
+    socket.write(header);
+    if (size === 0) {
+      await file.close().catch(() => {});
+      return true;
+    }
+    await streamFile(socket, file, size, fullPath);
     return true;
   }
 
+  const contentStr = rawContent.toString('utf-8');
+  // Comment interactions only apply to comment-enabled .gmi templates.
+  if (await handleCommentInteraction(socket, commentKey, originalPathname, input, contentStr)) {
+    return true;
+  }
   try {
     const rendered = await renderContent(
       fullPath,
       commentKey,
       rawContent,
       contentStr,
-      isTemplate,
+      true,
       buildRequestContext(socket, originalPathname, input, hostname)
     );
     const buffer = typeof rendered === 'string' ? Buffer.from(rendered, 'utf-8') : rendered;
-
-    const mimeType = getMimeType(fullPath);
     const contentType = buildContentType(mimeType, buffer);
-
     socket.write(`${StatusCode.SUCCESS} ${contentType}\r\n`);
     socket.write(buffer);
-
     return true;
   } catch (error) {
     logger.error(`Error serving file ${fullPath}: ${error}`);
