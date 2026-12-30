@@ -99,3 +99,46 @@ test('concurrent appends keep every line and leave no tmp', async () => {
   assert.equal(await err(f.appendLine('missing.txt', 'x', 100)), 'NOT_FOUND');
   assert.equal(await err(f.appendLine('log.txt', 'x', 3)), 'BAD_PATH');
 });
+const { config } = await import('../src/config/server.ts');
+const rootP = { root: true, caps: new Set(['code.write']) } as never;
+const adminP = { root: false, caps: new Set(['files.write']) } as never;
+test('codeGrantFor only for root with the switch on', () => {
+  assert.ok(f.codeGrantFor(rootP));
+  assert.equal(f.codeGrantFor(adminP), undefined);
+  assert.equal(f.codeGrantFor(null), undefined);
+  const saved = config.adminCodeEdit;
+  config.adminCodeEdit = false;
+  try {
+    assert.equal(f.codeGrantFor(rootP), undefined);
+  } finally {
+    config.adminCodeEdit = saved;
+  }
+});
+test('code names need a grant for every operation', async () => {
+  const g = f.codeGrantFor(rootP);
+  assert.equal(await err(f.writeAtomic('r/+x.ts', 'a')), 'FORBIDDEN');
+  assert.equal(await err(f.writeAtomic('r/+x.ts', 'a', g)), 'ok');
+  assert.equal(await err(f.writeAtomic('r/.styles.ts', 'a', g)), 'ok');
+  assert.equal(await err(f.createFile('r/+y.ts')), 'FORBIDDEN');
+  assert.equal(await err(f.statEntry('r/+x.ts')), 'FORBIDDEN');
+  assert.ok(await f.statEntry('r/+x.ts', g));
+  assert.equal(await err(f.readFileLimited('r/+x.ts', 10)), 'FORBIDDEN');
+  assert.equal((await f.readFileLimited('r/+x.ts', 10, g)).data.toString(), 'a');
+  assert.deepEqual((await f.listDir('r')).map((e) => e.name), []);
+  assert.deepEqual((await f.listDir('r', g)).map((e) => e.name).sort(), ['+x.ts', '.styles.ts']);
+  await f.appendLine('r/+x.ts', 'b', 1000, g);
+  assert.equal(await err(f.appendLine('r/+x.ts', 'b', 1000)), 'FORBIDDEN');
+  assert.equal(await err(f.moveEntry('r/+x.ts', 'r/z.txt')), 'FORBIDDEN');
+  assert.equal(await err(f.moveEntry('r/+x.ts', 'r/z.txt', g)), 'ok');
+  assert.equal(await err(f.moveEntry('r/z.txt', 'r/+x.ts')), 'FORBIDDEN');
+  assert.equal(await err(f.removeEntry('r/.styles.ts')), 'FORBIDDEN');
+  assert.equal(await err(f.removeEntry('r/.styles.ts', g)), 'ok');
+});
+test('grant never lifts tmp names or the admin root; directory moves carry code', async () => {
+  const g = f.codeGrantFor(rootP);
+  assert.equal(await err(f.writeAtomic('.tmp-titan-abc', 'x', g)), 'FORBIDDEN');
+  assert.equal(await err(f.writeAtomic('admin/+x.ts', 'x', g)), 'FORBIDDEN');
+  await f.writeAtomic('mv/sub/+r.ts', 'x', g);
+  assert.equal(await err(f.moveEntry('mv', 'mv2')), 'FORBIDDEN');
+  assert.equal(await err(f.moveEntry('mv', 'mv2', g)), 'ok');
+});

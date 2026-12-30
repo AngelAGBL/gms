@@ -86,3 +86,21 @@ test('splitSafeSegments options (allowReserved, maxDepth)', async () => {
   assert.equal(await code('dir/+x'), 'FORBIDDEN');
   assert.equal((await mod.resolveSafePath('dir/+x', { allowReserved: true })).rel, 'dir/+x');
 });
+test('isCodeName and allowCode never lift tmp names or the admin root', async () => {
+  for (const n of ['+x', '+x.gmi.ts', '.styles.ts', '.matchers.mjs']) assert.equal(mod.isCodeName(n), true, n);
+  for (const n of ['x', '.tmp-titan-x', '.styles.txt']) assert.equal(mod.isCodeName(n), false, n);
+  const c = async (p: string) => {
+    try {
+      await mod.resolveSafePath(p, { allowCode: true });
+      return 'ok';
+    } catch (e) {
+      return (e as { code: string }).code;
+    }
+  };
+  assert.equal(await c('dir/+x.ts'), 'ok');
+  assert.equal(await c('.styles.ts'), 'ok');
+  assert.equal(await c('.tmp-titan-x'), 'FORBIDDEN');
+  assert.equal(await c('dir/.tmp-titan-x'), 'FORBIDDEN');
+  assert.equal(await c('admin/+x.ts'), 'FORBIDDEN');
+  assert.equal(await c('ADMIN/x.ts'), 'FORBIDDEN');
+});

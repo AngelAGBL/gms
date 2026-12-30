@@ -38,6 +38,14 @@ export function isReservedPart(part: string): boolean {
 }
 
 /**
+ * True for route and module sources (`+name`, `.styles.*`, `.matchers.*`): code the server
+ * imports. In-flight uploads (TMP_PREFIX) are reserved but are not code names.
+ */
+export function isCodeName(part: string): boolean {
+  return isReservedPart(part) && !part.startsWith(TMP_PREFIX);
+}
+
+/**
  * True when `rel` lives under a root entry named like the admin prefix (any case). That prefix
  * (ADMIN_PATH, default `admin`) is the panel, so such content is never served.
  */
@@ -84,7 +92,7 @@ export function splitSafeSegments(rel: string, opts: SplitOptions = {}): string[
     if (Buffer.byteLength(seg, 'utf-8') > MAX_SEGMENT_BYTES) {
       throw new SafePathError('BAD_PATH', 'Path segment too long');
     }
-    if (!opts.allowReserved && isReservedPart(seg)) throw new SafePathError('FORBIDDEN', 'Reserved name');
+    if (!opts.allowReserved && isReservedPart(seg) && !(opts.allowCode && isCodeName(seg))) throw new SafePathError('FORBIDDEN', 'Reserved name');
   }
   return segments;
 }
@@ -97,8 +105,9 @@ export async function resolveSafePath(
   rel: string,
   options: ResolveOptions = {}
 ): Promise<ResolvedPath> {
-  const segments = splitSafeSegments(rel, { allowReserved: options.allowReserved });
+  const segments = splitSafeSegments(rel, { allowReserved: options.allowReserved, allowCode: options.allowCode });
   const normalized = segments.join('/');
+  if (options.allowCode && isShadowedPath(normalized)) throw new SafePathError('FORBIDDEN', 'Reserved name');
   const rootReal = await fs.realpath(PUBLIC_ROOT);
   let current = PUBLIC_ROOT;
   let exists = true;
