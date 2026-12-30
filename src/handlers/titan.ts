@@ -5,7 +5,8 @@ import { StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
 import { SafePathError, encodePathForUrl, isShadowedPath, resolveSafePath } from '../utils/safe-path.ts';
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
-import { recordRejected } from '../services/admins.ts';
+import { recordRejected, resolvePrincipal } from '../services/admins.ts';
+import { can, type Capability } from '../services/roles.ts';
 import { recordTitan } from '../services/stats.ts';
 import { FileError, abortWrite, beginWrite, commitWrite } from '../services/files.ts';
 import { ImportError, beginUpload } from '../services/import.ts';
@@ -249,6 +250,11 @@ export async function handleTitan(
       if (certOnly && auth.certPresented) recordRejected(auth.fingerprint);
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
+    // Certificate holders need the capability of what they upload; the token keeps plain upload only.
+    const needed: Capability = isImport ? 'import.apply' : isView ? 'files.write' : 'titan.upload';
+    if (auth.method === 'cert' && !can(auth.principal, needed)) {
+      return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
+    }
     const maxSize = isImport ? config.import.maxSize : config.titanMaxSize;
     if (isImport && req.size === 0) return reply(StatusCode.BAD_REQUEST, 'Bad Request: empty archive');
     if (req.size > maxSize) {
@@ -313,6 +319,20 @@ export async function handleTitan(
         await write.abort();
         logger.error(`Titan sync failed: ${error}`);
         return reply(StatusCode.TEMPORARY_FAILURE, 'Storage error');
+      }
+      // The upload can take a while: the role may have changed or been revoked meanwhile.
+      if (auth.method === 'cert') {
+        let still = false;
+        try {
+          still = can(await resolvePrincipal(auth.fingerprint), needed);
+        } catch {
+          still = false;
+        }
+        if (!still) {
+          pending = null;
+          await write.abort();
+          return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
+        }
       }
       try {
         pending = null;

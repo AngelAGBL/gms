@@ -159,7 +159,7 @@ for (const mode of ['normal', 'proxy'] as const) {
 
     test('Mongo down: stored admins get 61, env admins work, writes answer 40', { timeout: 60_000 }, async () => {
       const D = (c: Cert, p: string, input = '') => down.G(`/admin${p}${input ? '?' + input : ''}`, cert(c), dsrv);
-      assert.equal((await D(dRoot, '/do/uadd', enc(`${dStored.fp} viewer stored`))).status, 30);
+      assert.equal((await D(dRoot, '/do/uadd', enc(`${dStored.fp} editor stored`))).status, 30);
       assert.equal((await D(dStored, '/')).status, 20);
       assert.equal((await down.T('/d1.gmi', 'x', cert(dStored))).status, 30);
       await fwd.close();
