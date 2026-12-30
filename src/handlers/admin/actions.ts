@@ -1,13 +1,16 @@
 import { StatusCode } from '../../constants.ts';
 import { t } from '../../utils/i18n.ts';
-import { isShadowedPath } from '../../utils/safe-path.ts';
-import { FileError, appendLine, createFile, makeDir, moveEntry, removeEntry, statEntry, writeAtomic } from '../../services/files.ts';
+import { isCodeName, isShadowedPath } from '../../utils/safe-path.ts';
+import { FileError, appendLine, codeGrantFor, createFile, makeDir, moveEntry, removeEntry, statEntry, writeAtomic } from '../../services/files.ts';
 import { addAdmin, approveRejected, APPROVE_PREFIX_LEN, changeRole, listAdmins, removeAdmin } from '../../services/admins.ts';
 import { can, canManage, type Capability } from '../../services/roles.ts';
 import { safeEqual } from '../../services/auth.ts';
 import { setMaintenance } from '../../runtime/maintenance.ts';
 import { deleteCommentById } from '../../services/comments.ts';
 import { InputError, decodeParts, decodeInput, parentOf, baseName, join, enc, L, send, type Ctx, done, recordWrite, actorLabel, recordAdminAudit } from './ui.ts';
+
+/** True when any segment of `rel` is a code name (`+x`, `.styles.*`, `.matchers.*`). */
+const hasCodeName = (rel: string) => rel.split('/').some(isCodeName);
 
 const APPEND_MAX_EXISTING = 8 * 1024 * 1024;
 
@@ -40,11 +43,37 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
   const noShadow = (target: string) => {
     if (isShadowedPath(target)) throw new FileError('FORBIDDEN');
   };
+  const grant = codeGrantFor(c.principal);
+  /** Code names need a root grant: everyone else gets the usual 50 (as for any reserved name) and the attempt is audited (path only). */
+  const denyCode = (target: string) => {
+    recordWrite(c, 'code-denied', target);
+    return send(c.socket, StatusCode.PERMANENT_FAILURE, t('err_forbidden'));
+  };
+  /**
+   * Splits `<base name>\n<rest>` typed for a code file; undefined when the first line is not
+   * exactly `name` (the confirmation).
+   */
+  const confirmed = (name: string): string | undefined => {
+    const text = value();
+    const nl = text.indexOf('\n');
+    if (nl < 0 || text.slice(0, nl) !== name) return undefined;
+    return text.slice(nl + 1);
+  };
+  const badConfirm = () => send(c.socket, StatusCode.BAD_REQUEST, L(t('err_code_confirm')));
 
   switch (action) {
     case 'write': {
       if (rel === '') throw new InputError('path');
       noShadow(rel);
+      if (hasCodeName(rel)) {
+        if (!grant) return denyCode(rel);
+        if (!has) return ask('p_code_write', baseName(rel));
+        const body = confirmed(baseName(rel));
+        if (body === undefined) return badConfirm();
+        await writeAtomic(rel, body, grant);
+        recordWrite(c, 'code-write', rel);
+        return redirect(`${c.base}/files/${enc(rel)}${done('write')}`);
+      }
       if (!has) return ask('p_write');
       await writeAtomic(rel, value());
       recordWrite(c, 'write', rel);
@@ -53,16 +82,24 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
     case 'append': {
       if (rel === '') throw new InputError('path');
       noShadow(rel);
-      if (!has) return ask('p_append');
+      const code = hasCodeName(rel);
+      if (code && !grant) return denyCode(rel);
+      if (!has) return ask(code ? 'p_code_append' : 'p_append', baseName(rel));
+      let line = value();
+      if (code) {
+        const body = confirmed(baseName(rel));
+        if (body === undefined) return badConfirm();
+        line = body;
+      }
       try {
-        await appendLine(rel, value(), APPEND_MAX_EXISTING);
+        await appendLine(rel, line, APPEND_MAX_EXISTING, grant);
       } catch (error) {
         if (error instanceof FileError && error.code === 'BAD_PATH' && error.message === 'File too large') {
           return send(c.socket, StatusCode.BAD_REQUEST, t('too_big_edit'));
         }
         throw error;
       }
-      recordWrite(c, 'append', rel);
+      recordWrite(c, code ? 'code-append' : 'append', rel);
       return redirect(`${c.base}/files/${enc(rel)}${done('append')}`);
     }
     case 'maintenance': {
@@ -77,6 +114,7 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
       const name = value().replace(/^\/+/, '');
       const target = join(rel, name);
       noShadow(target);
+      if (action === 'mkfile' && hasCodeName(target)) throw new FileError('FORBIDDEN');
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);
       recordWrite(c, action, target);
@@ -84,21 +122,30 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
     }
     case 'mv': {
       if (rel === '') throw new InputError('path');
-      if (!has) return ask('p_mv');
-      const dest = value().replace(/^\/+/, '');
+      const srcCode = hasCodeName(rel);
+      if (srcCode && !grant) return denyCode(rel);
+      if (!has) return ask(srcCode ? 'p_code_mv' : 'p_mv', baseName(rel));
+      // A typed `<name>\n<dest>` is the code confirmation; plain input is the destination.
+      const typed = confirmed(baseName(rel));
+      const dest = (typed ?? value()).replace(/^\/+/, '');
+      const code = srcCode || hasCodeName(dest);
+      if (code && !grant) return denyCode(`${rel} -> ${dest}`);
+      if (code && typed === undefined) return badConfirm();
       noShadow(dest);
-      await moveEntry(rel, dest);
-      const st = await statEntry(dest);
-      recordWrite(c, 'mv', `${rel} -> ${dest}`);
+      await moveEntry(rel, dest, grant);
+      const st = await statEntry(dest, grant);
+      recordWrite(c, code ? 'code-move' : 'mv', `${rel} -> ${dest}`);
       return redirect(`${c.base}/files/${enc(dest)}${st?.isDir ? '/' : ''}${done('mv')}`);
     }
     case 'rm': {
       if (rel === '') throw new InputError('path');
       const name = baseName(rel);
-      if (!has) return ask('p_rm', name);
+      const code = hasCodeName(rel);
+      if (code && !grant) return denyCode(rel);
+      if (!has) return ask(code ? 'p_code_rm' : 'p_rm', name);
       if (value() !== name) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
-      await removeEntry(rel);
-      recordWrite(c, 'rm', rel);
+      await removeEntry(rel, grant);
+      recordWrite(c, code ? 'code-delete' : 'rm', rel);
       return redirect(`${c.base}/files/${enc(parentOf(rel))}${done('rm')}`);
     }
     case 'uadd': {

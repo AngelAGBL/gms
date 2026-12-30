@@ -58,10 +58,13 @@ export interface ResolveOptions {
   mustExist?: boolean;
   /** Accept reserved names (`+x`, `.styles.*`, `.tmp-titan-*`). Only for trusted internal callers. */
   allowReserved?: boolean;
+  /** Accept code names only; never lifts TMP_PREFIX nor the shadowed admin root. Needs a CodeGrant (services/files.ts). */
+  allowCode?: boolean;
 }
 
 export interface SplitOptions {
   allowReserved?: boolean;
+  allowCode?: boolean;
   /** Maximum number of segments (default MAX_DEPTH). */
   maxDepth?: number;
 }
@@ -107,7 +110,7 @@ export async function resolveSafePath(
 ): Promise<ResolvedPath> {
   const segments = splitSafeSegments(rel, { allowReserved: options.allowReserved, allowCode: options.allowCode });
   const normalized = segments.join('/');
-  if (options.allowCode && isShadowedPath(normalized)) throw new SafePathError('FORBIDDEN', 'Reserved name');
+  if (options.allowCode && isShadowedPath(normalized) && segments.some(isCodeName)) throw new SafePathError('FORBIDDEN', 'Reserved name');
   const rootReal = await fs.realpath(PUBLIC_ROOT);
   let current = PUBLIC_ROOT;
   let exists = true;

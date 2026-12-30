@@ -1,9 +1,9 @@
 import { StatusCode } from '../../constants.ts';
 import { getMimeType } from '../../utils/mime.ts';
 import { t } from '../../utils/i18n.ts';
-import { isShadowedPath } from '../../utils/safe-path.ts';
+import { isCodeName, isShadowedPath } from '../../utils/safe-path.ts';
 import { can } from '../../services/roles.ts';
-import { FileError, listDir, openDownload, readFileLimited, statEntry } from '../../services/files.ts';
+import { FileError, codeGrantFor, listDir, openDownload, readFileLimited, statEntry } from '../../services/files.ts';
 import { parentOf, join, enc, L, fenceSafe, isText, send, page, type Ctx, flashLines, formatSize, icon, breadcrumbs, sec, navLinks, head } from './ui.ts';
 
 const VIEW_LIMIT = 64 * 1024;
@@ -11,7 +11,7 @@ const VIEW_LIMIT = 64 * 1024;
 const VIEW_RAW_LIMIT = 1024 * 1024;
 
 export async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {
-  const st = await statEntry(rel);
+  const st = await statEntry(rel, codeGrantFor(c.principal));
   const p = enc(rel);
   if (!st) {
     return page(c.socket, [
@@ -28,7 +28,7 @@ export async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> 
 }
 
 async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise<void> {
-  const entries = await listDir(dir);
+  const entries = await listDir(dir, codeGrantFor(c.principal));
   const dirs = entries.filter((e) => e.isDir).length;
   const shadowWarn = isShadowedPath(dir) || (dir === '' && entries.some((e) => isShadowedPath(e.name)));
   const lines = [
@@ -53,7 +53,7 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
   for (const e of entries) {
     const p = enc(join(dir, e.name));
     const name = L(e.name);
-    const mark = dir === '' && isShadowedPath(e.name) ? ` ${t('shadowed')}` : '';
+    const mark = (dir === '' && isShadowedPath(e.name) ? ` ${t('shadowed')}` : '') + (isCodeName(e.name) ? ` ${t('code_mark')}` : '');
     if (e.isDir) lines.push(`=> ${c.base}/files/${p}/ ${icon(e.name, true)} ${name}/${mark}`);
     else lines.push(`=> ${c.base}/files/${p} ${icon(e.name, false)} ${name} (${formatSize(e.size)})${mark}`);
   }
@@ -63,11 +63,14 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
 
 async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, input: string): Promise<void> {
   const p = enc(rel);
+  const grant = codeGrantFor(c.principal);
+  const isCode = rel.split('/').some(isCodeName);
   const lines = [
     ...head(c, L(t('file_title', rel))),
     '',
     ...flashLines(input),
     ...(isShadowedPath(rel) ? [`⚠ ${t('shadow_warn')}`, ''] : []),
+    ...(isCode ? [t('code_warn'), ''] : []),
     ...breadcrumbs(c, parentOf(rel)),
     ...sec('sec_info'),
     `* ${t('size_line', formatSize(st.size), st.size)}`,
@@ -76,7 +79,7 @@ async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, 
     ...sec('sec_content'),
   ];
   if (st.size <= VIEW_LIMIT) {
-    const { data } = await readFileLimited(rel, VIEW_LIMIT);
+    const { data } = await readFileLimited(rel, VIEW_LIMIT, grant);
     if (isText(data)) lines.push('```', fenceSafe(data.toString('utf-8')), '```');
     else lines.push(t('binary_or_big', VIEW_LIMIT));
   } else {
@@ -106,18 +109,19 @@ async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, 
  */
 export async function viewRaw(c: Ctx, rel: string): Promise<void> {
   if (rel === '') return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
-  const st = await statEntry(rel);
+  const grant = codeGrantFor(c.principal);
+  const st = await statEntry(rel, grant);
   if (!st) throw new FileError('NOT_FOUND');
   if (st.isDir) throw new FileError('IS_DIR');
   if (st.size <= VIEW_RAW_LIMIT) {
-    const { data } = await readFileLimited(rel, VIEW_RAW_LIMIT);
+    const { data } = await readFileLimited(rel, VIEW_RAW_LIMIT, grant);
     if (isText(data)) {
       send(c.socket, StatusCode.SUCCESS, 'text/plain; charset=utf-8');
       c.socket.write(data.toString('utf-8').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, ''));
       return;
     }
   }
-  const { stream } = await openDownload(rel);
+  const { stream } = await openDownload(rel, grant);
   const mime = getMimeType(rel);
   send(c.socket, StatusCode.SUCCESS, mime.startsWith('text/') || !mime ? 'application/octet-stream' : mime);
   await new Promise<void>((resolve) => {

@@ -90,6 +90,31 @@ const DICT: Record<string, [string, string]> = {
   p_rm: ['Escriba el nombre "{0}" para confirmar el borrado', 'Type the name "{0}" to confirm deletion'],
   p_cdel: ['Escriba yes para borrar el comentario', 'Type yes to delete the comment'],
   confirm_mismatch: ['La confirmación no coincide', 'Confirmation does not match'],
+  code_mark: ['⚙ código', '⚙ code'],
+  code_warn: [
+    '⚠ Archivo de código: se ejecuta con los privilegios del servidor. Las rutas +nombre se importan en cada petición; .matchers.* se carga solo al iniciar (hay que reiniciar); .styles.* se importa al renderizar.',
+    '⚠ Code file: it runs with the server privileges. +name routes are imported on every request; .matchers.* loads only at server start (restart needed); .styles.* is imported when rendering.',
+  ],
+  p_code_write: [
+    'ARCHIVO DE CÓDIGO. Primera línea: el nombre "{0}", luego \\n y el contenido (\\n = salto de línea). Se ejecuta con los privilegios del servidor.',
+    'CODE FILE. First line: the name "{0}", then \\n and the content (\\n = newline). It runs with the server privileges.',
+  ],
+  p_code_append: [
+    'ARCHIVO DE CÓDIGO. Primera línea: el nombre "{0}", luego \\n y la línea a añadir.',
+    'CODE FILE. First line: the name "{0}", then \\n and the line to append.',
+  ],
+  p_code_mv: [
+    'ARCHIVO DE CÓDIGO. Primera línea: el nombre "{0}", luego \\n y la nueva ruta relativa a public/.',
+    'CODE FILE. First line: the name "{0}", then \\n and the new path relative to public/.',
+  ],
+  p_code_rm: [
+    'ARCHIVO DE CÓDIGO. Escriba el nombre "{0}" para confirmar el borrado',
+    'CODE FILE. Type the name "{0}" to confirm deletion',
+  ],
+  err_code_confirm: [
+    'Archivo de código: la primera línea debe ser el nombre del archivo y después \\n y el contenido o destino',
+    'Code file: the first line must be the file name, then \\n and the content or destination',
+  ],
   too_big_edit: ['Archivo demasiado grande para editar aquí', 'File too large to edit here'],
   err_bad: ['Ruta o entrada inválida', 'Invalid path or input'],
   err_forbidden: ['Ruta no permitida', 'Path not allowed'],
@@ -270,6 +295,10 @@ const DICT: Record<string, [string, string]> = {
   help_roles: [
     'Roles fijos y sus capacidades. root solo viene de ADMIN_CERT_FINGERPRINTS; los demás se asignan en Administradores:',
     'Fixed roles and their capabilities. root only comes from ADMIN_CERT_FINGERPRINTS; the others are assigned under Administrators:',
+  ],
+  help_code: [
+    'Archivos de código (+nombre, .styles.*, .matchers.*): solo los administradores root (ADMIN_CERT_FINGERPRINTS) pueden crearlos y editarlos, en el panel (la primera línea escrita es el nombre del archivo, luego \\n y el contenido) o por Titan con certificado. Se ejecutan con los privilegios del servidor. ADMIN_CODE_EDIT=false lo desactiva incluso para root.',
+    'Code files (+name, .styles.*, .matchers.*): only root administrators (ADMIN_CERT_FINGERPRINTS) may create and edit them, in the panel (the first typed line is the file name, then \\n and the content) or over Titan with a certificate. They run with the server privileges. ADMIN_CODE_EDIT=false disables it even for root.',
   ],
   user_root: ['root (env): {0}', 'root (env): {0}'],
   user_row: ['{0}: {1} (rol {4}, creado {2} por {3})', '{0}: {1} (role {4}, created {2} by {3})'],

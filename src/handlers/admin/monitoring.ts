@@ -237,6 +237,8 @@ export function helpPage(c: Ctx) {
     '',
     ...(Object.keys(ROLES) as RoleName[]).map((r) => `* ${r}: ${ROLES[r].join(', ')}`),
     '',
+    t('help_code'),
+    '',
     t('help_status'),
     '',
     t('help_stats'),
