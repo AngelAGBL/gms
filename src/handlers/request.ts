@@ -12,6 +12,7 @@ import { isMaintenance, isMaintenanceExempt, MAINTENANCE_PAGE } from '../runtime
 import { recordRequest } from '../services/stats.ts';
 import type tls from 'tls';
 import type { GeminiSocket } from '../types.ts';
+import { getUnsentBytes } from './unsent.ts';
 
 /**
  * Hides the id/fingerprint-prefix segment of `<adminPath>/do/{udel,uapprove,cdel}/<x>` so it never
@@ -136,7 +137,7 @@ export async function handleRequest(
   } finally {
     if (countable) {
       try {
-        recordRequest({ status, bytes, address: clientAddress, route, admin: adminPath });
+        recordRequest({ status, bytes: Math.max(0, bytes - getUnsentBytes(socket)), address: clientAddress, route, admin: adminPath });
       } catch (error) {
         logger.debug(`Could not record statistics: ${error}`);
       }

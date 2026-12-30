@@ -14,6 +14,7 @@ import { registerHandlebarsHelpers } from '../templates/handlebars.ts';
 import { getComments, addComment, formatComments } from '../services/comments.ts';
 import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
 import type { GeminiSocket } from '../types.ts';
+import { addUnsentBytes } from './unsent.ts';
 
 // Register Handlebars helpers once when this module loads.
 registerHandlebarsHelpers();
@@ -244,6 +245,7 @@ function streamFile(gemini: GeminiSocket, fh: FileHandle, size: number, fullPath
   });
   return new Promise<void>((resolve) => {
     let sent = 0;
+    let flushed = 0;
     let done = false;
     let idle: NodeJS.Timeout | undefined;
     const total = setTimeout(() => finish('total time limit reached', true), config.staticMaxMs);
@@ -254,6 +256,8 @@ function streamFile(gemini: GeminiSocket, fh: FileHandle, size: number, fullPath
     function finish(reason: string | null, abort: boolean, level: 'debug' | 'error' | 'warn' = 'debug') {
       if (done) return;
       done = true;
+      // Chunks accepted by the socket but not flushed are discarded by the close: do not count them as sent.
+      addUnsentBytes(socket, sent - flushed);
       clearTimeout(total);
       clearTimeout(idle);
       socket.off('close', onClose);
@@ -272,7 +276,11 @@ function streamFile(gemini: GeminiSocket, fh: FileHandle, size: number, fullPath
     stream.on('data', (chunk: string | Buffer) => {
       if (done) return;
       sent += chunk.length;
-      if (!socket.write(chunk)) {
+      const len = chunk.length;
+      const ok = socket.write(chunk, (err) => {
+        if (!err) flushed += len;
+      });
+      if (!ok) {
         stream.pause();
         armIdle();
         socket.once('drain', onDrain);
