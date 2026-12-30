@@ -28,8 +28,23 @@ function isInsidePublic(fullPath: string): boolean {
   return fullPath === PUBLIC_ROOT || fullPath.startsWith(PUBLIC_ROOT + path.sep);
 }
 
-/** Stats a path, resolving to null on any error (missing, unreadable, ...). */
-const statOrNull = (p: string): Promise<fs.Stats | null> => fs.promises.stat(p).catch(() => null);
+/** Lstats a path (links are not followed), resolving to null on any error (missing, unreadable, ...). */
+const statOrNull = (p: string): Promise<fs.Stats | null> => fs.promises.lstat(p).catch(() => null);
+let realRootCache: Promise<string> | undefined;
+/**
+ * True when no directory between PUBLIC_ROOT and the file's parent is a link, so the file cannot
+ * be reached through a symlinked directory. The file itself is checked with lstat/O_NOFOLLOW.
+ */
+async function parentsAreReal(fullPath: string): Promise<boolean> {
+  try {
+    const parent = path.dirname(fullPath);
+    realRootCache ??= fs.promises.realpath(PUBLIC_ROOT);
+    const expected = path.join(await realRootCache, path.relative(PUBLIC_ROOT, parent));
+    return (await fs.promises.realpath(parent)) === expected;
+  } catch {
+    return false;
+  }
+}
 interface ResolvedFile {
   fullPath: string;
   /** Path used for comment lookups; updated when a `+page.gmi` is matched. */
@@ -55,7 +70,7 @@ async function resolveStaticFile(pathname: string): Promise<ResolvedFile | null>
   pathParts[lastIndex] = '+' + pathParts[lastIndex] + '.gmi';
   const plusFilePath = pathParts.join('/');
   const plusFullPath = path.resolve(PUBLIC_ROOT, plusFilePath);
-  if (isInsidePublic(plusFullPath) && (await statOrNull(plusFullPath))?.isFile()) {
+  if (isInsidePublic(plusFullPath) && (await statOrNull(plusFullPath))?.isFile() && (await parentsAreReal(plusFullPath))) {
     return { fullPath: plusFullPath, pathname: '/' + plusFilePath };
   }
   // 2. Try the literal file, then 3. the same path with `.hbs`.
@@ -68,7 +83,7 @@ async function resolveStaticFile(pathname: string): Promise<ResolvedFile | null>
       stat = hbsStat;
     }
   }
-  if (!isInsidePublic(fullPath) || !stat?.isFile()) return null;
+  if (!isInsidePublic(fullPath) || !stat?.isFile() || !(await parentsAreReal(fullPath))) return null;
   return { fullPath, pathname };
 }
 /**
@@ -324,7 +339,11 @@ export async function serveStaticFile(
   let fh: FileHandle | undefined;
   let size = 0;
   try {
-    fh = await fs.promises.open(fullPath, 'r');
+    // O_NOFOLLOW: a link swapped in after the lstat is refused; O_NONBLOCK: a FIFO cannot hang the open.
+    fh = await fs.promises.open(
+      fullPath,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    );
     // One fstat on the open descriptor decides the path, so the size matches what is read.
     const st = await fh.stat();
     if (!st.isFile()) {

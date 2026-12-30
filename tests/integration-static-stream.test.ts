@@ -227,5 +227,20 @@ for (const mode of ['normal', 'proxy'] as const) {
         assert.equal((await G(p)).status, 51, p);
       }
     });
+
+    test('symlinks (file, outside file, symlinked directory) answer 51', async () => {
+      w(srv, 'real.txt', 'hello');
+      fs.mkdirSync(path.join(srv.pub, 'realdir'), { recursive: true });
+      w(srv, 'realdir/in.txt', 'inside');
+      const outside = path.join(srv.pub, '..', 'outside-secret.txt');
+      fs.writeFileSync(outside, 'secret');
+      fs.symlinkSync(path.join(srv.pub, 'real.txt'), path.join(srv.pub, 'link.txt'));
+      fs.symlinkSync(outside, path.join(srv.pub, 'out.txt'));
+      fs.symlinkSync(path.join(srv.pub, 'realdir'), path.join(srv.pub, 'dirlink'));
+      assert.equal((await G('/real.txt')).status, 20);
+      for (const p of ['/link.txt', '/out.txt', '/dirlink/in.txt']) {
+        assert.equal((await G(p)).status, 51, p);
+      }
+    });
   });
 }
