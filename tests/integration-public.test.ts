@@ -75,7 +75,7 @@ describe('public serving: static files, templates and dynamic routes', { skip },
     const r = await get('/list.gmi');
     assert.equal(r.status, 20);
     assert.match(r.body, /=> \/links\/a\.gmi A \(/);
-    assert.match(r.body, /=> \/missing\.gmi M \(Thu Jan 01 1970\)/);
+    assert.match(r.body, new RegExp(`=> /missing\\.gmi M \\(${new Date(0).toDateString()}\\)`));
     assert.match(r.body, /=> \/links\/a\.gmi a \(/);
     assert.match(r.body, /=> \/links\/b\.gmi b \(/);
   });

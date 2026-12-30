@@ -40,7 +40,7 @@ test('sortLinks sorts newest first by mtime, missing file is epoch', async () =>
   assert.equal(lines.length, 3);
   assert.match(lines[0], /^=> \/posts\/b\.gmi B \(/);
   assert.match(lines[1], /^=> \/posts\/a\.gmi A \(/);
-  assert.equal(lines[2], '=> /nope.gmi N (Thu Jan 01 1970)');
+  assert.equal(lines[2], `=> /nope.gmi N (${new Date(0).toDateString()})`);
 });
 
 test('listGmiFiles lists only plain .gmi files', async () => {
@@ -63,7 +63,7 @@ test('traversal, symlinked directories and missing directories give empty output
 
 test('sortLinks never reports times of reserved files, symlinks or traversal', async () => {
   const out = await render('{{{sortLinks "/posts/+x.gmi,R" "/posts/evil.gmi,E" "/../outside/secret.gmi,T"}}}');
-  for (const l of out.split('\n')) assert.match(l, /\(Thu Jan 01 1970\)$/);
+  for (const l of out.split('\n')) assert.match(l, new RegExp(`\\(${new Date(0).toDateString()}\\)$`));
 });
 
 test('rendering does not use synchronous fs calls', async () => {

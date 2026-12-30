@@ -63,6 +63,7 @@ export async function startServer(env: Record<string, string>, tmpRoot: string, 
     cwd: ROOT,
     env: {
       PATH: process.env.PATH ?? '',
+      ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
       PORT: String(port),
       PUBLIC_DIR: pub,
       MONGO_URL: MONGO!,
