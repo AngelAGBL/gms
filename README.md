@@ -280,7 +280,8 @@ Both settings can also be set in the `admin:` section of the config file (`admin
 - `ADMINS_CACHE_TTL_MS` - How long the list of administrators stored in MongoDB is cached (default: `5000`, max `60000`). Adding or removing an admin in this process takes effect at once; other instances see it after this time
 - `LOGS_LIVE_MAX_CLIENTS` - Maximum simultaneous live log viewers (default: `3`, max `10`; additionally 1 per client address)
 - `LOGS_LIVE_MAX_MS` - Maximum duration of a live log stream before it is closed cleanly (default: `600000`, max `3600000`)
-
+- `LOGS_REAUTH_MS` - How often a live log stream checks again that its administrator still holds `logs.view` (default: `30000`, min `1000`, max `300000`)
+- `ADMIN_CODE_EDIT` - `true` or `false` (anything else stops startup). Stored for the route-file editing feature: the switch that lets root write route and code files (default: `true`; config file `admin.code_edit`)
 - `TLS_KEY` / `TLS_CERT` - Paths of the server private key and certificate (default: `/etc/gms/certs/server.key` / `/etc/gms/certs/server.crt`, one directory). If neither file exists at startup, a self-signed pair is generated there and a warning is logged; see [TLS certificate reload](#tls-certificate-reload). An old `server.key` / `server.crt` pair in the working directory is still used when no variable is set and the new default files do not exist (a warning asks you to move it)
 - `STATS_RETENTION_DAYS` - Days of hourly and daily statistics kept, in memory and in MongoDB (default: `30`, max `90`)
 - `BACKUP_MAX_BYTES` - Largest site (uncompressed) and largest archive the backup will handle (default: `1073741824`, max 16 GiB)
@@ -486,6 +487,7 @@ Intermediate directories are created. Files are written to a temporary file and 
 It also works with `PROXY=true`.
 
 Authentication: a client certificate whose SHA-256 fingerprint is in `ADMIN_CERT_FINGERPRINTS` (or stored from `/admin/users`), or `token=` equal to `ADMIN_TOKEN`.
+Capabilities: a certificate also needs the capability of what it uploads, otherwise the answer is `61 Not authorised`. Plain Titan needs `titan.upload`, `/admin/view/<path>` needs `files.write` and `/admin/import` needs `import.apply` (see the role table under Users). The token is not a role: it keeps plain upload only. The capability is checked again just before the file is committed, so a role changed or revoked during a long upload aborts it with `61`.
 
 ### Titan on the raw view (`/admin/view/<path>`)
 `titan://host/admin/view/<path>` writes `public/<path>`, so a client that edits the raw page over Titan (for example Lagrange) saves the file it is showing. The rules differ from plain Titan:
@@ -535,7 +537,7 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
   - `files/<file>` shows a file: size, modified, MIME, a preview (text, up to 64 KiB) and actions (replace, append, rename, delete, view raw, open on the site).
   - `view/<path>` is the raw file (linked from the file page only). Text that is valid UTF-8 and up to 1 MiB is sent as `text/plain` with control characters stripped; anything else (binary, other encodings, larger files) is sent byte for byte with its extension MIME (`text/*` or unknown types as `application/octet-stream`).
   - `/admin/raw/...` and `/admin/dl/...` no longer exist and answer `51 Not Found`.
-  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `backup` (site archive), `import` (tar.xz import), `stats`, `log` (last 100 write actions), `users`, `logs`, `help` (Titan examples).
+  - `do/<write|append|mkfile|mkdir|mv|rm>/<path>` actions, `comments` (list/delete MongoDB comments), `status` (non-sensitive server info), `backup` (site archive), `import` (tar.xz import), `stats`, `log` (last 100 write actions), `users`, `logs`, `whoami`, `help` (Titan examples and the role table).
 - Text typed into a prompt is limited by the 1024-byte Gemini URL (use `\n` for a new line and `\\` for a backslash). Use Titan for longer content and binaries. Deleting requires typing the name; only files and empty directories can be deleted; `mv` never overwrites.
 - Layout: every page has a heading, a "signed in" line, breadcrumbs, grouped sections and the same navigation block at the end. Directories are listed first, with a text icon and human-readable sizes. After an action the target page shows a result line (`✔ ...`, driven by a fixed `?done-<action>` redirect query).
 - Lagrange: the raw page (`/admin/view/<path>`) can be edited from Lagrange's own Titan editor; saving sends `titan://host/admin/view/<path>` with your client certificate and replaces the file. Lagrange must be using the certificate of an administrator for that site.
@@ -544,10 +546,39 @@ A CMS in plain gemtext (no forms: it uses status `10`/`11` input prompts and lin
 ### Users (`/admin/users`)
 Administrators besides the ones in `ADMIN_CERT_FINGERPRINTS` live in the MongoDB collection `admins` (`label`, `fingerprint` unique, `createdAt`, `createdBy`; at most 50).
 - Fingerprints from the environment are shown as `root (env)`; they cannot be removed from the panel and are never stored.
-- Add: prompt `<fingerprint> [label]` (colons accepted). Duplicates and invalid fingerprints are refused. Remove: type the label to confirm. You cannot remove the certificate you are using (a root admin can).
+- Add: prompt `<fingerprint> <role> [label]` (colons accepted, the role is required). Duplicates, invalid fingerprints and invalid roles are refused (`59`). Change a role: `do/urole/<id>` asks for `<role>`. Remove: type the label to confirm. Nobody can change or remove their own entry.
+- Without MongoDB only the `root (env)` administrators exist. The users page lists them, says so, and shows no add, approve, role or remove links.
 - Stored administrators only work while `ADMIN_CERT_FINGERPRINTS` has at least one valid fingerprint, so the system can never end up with zero administrators.
-- All administrators are equal; there are no roles.
-- Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 16 hex characters (64 bits) only, with an "approve" link that asks you to type `<16 hex> <label>`. Approval is never automatic, the typed prefix must equal the listed one, a prefix that matches no entry or more than one entry is refused, and shorter prefixes are not accepted. Neither the full fingerprint nor the prefix is written to the logs: the `/admin/do/uapprove/<prefix>`, `udel/<id>` and `cdel/<id>` segments are logged as `[redacted]` (the add/remove audit lines carry labels only). Caveat: anyone can make a certificate appear in that list, so approve only after checking the prefix with the owner by another channel. (Previously 8 hex / 32 bits; 16 hex was chosen over typing the full 64 because it keeps the prompt short while making a crafted prefix collision infeasible.)
+- Every stored administrator has a role (below). Entries stored before roles existed have no `role` field and are read as `admin`; nothing is rewritten in the database.
+- Rejected certificates (`61` on `/admin` or on Titan to `/admin/view`) appear in a memory-only list of at most 20 entries, as the first 16 hex characters (64 bits) only, with an "approve" link that asks you to type `<16 hex> <role> [label]`. Approval is never automatic, the typed prefix must equal the listed one, a prefix that matches no entry or more than one entry is refused, and shorter prefixes are not accepted. Neither the full fingerprint nor the prefix is written to the logs: the `/admin/do/uapprove/<prefix>`, `udel/<id>`, `urole/<id>` and `cdel/<id>` segments are logged as `[redacted]` (the add/remove audit lines carry labels only). Caveat: anyone can make a certificate appear in that list, so approve only after checking the prefix with the owner by another channel. (Previously 8 hex / 32 bits; 16 hex was chosen over typing the full 64 because it keeps the prompt short while making a crafted prefix collision infeasible.)
+- Roles are fixed in the code. `root` exists only for fingerprints in `ADMIN_CERT_FINGERPRINTS` (compared in constant time) and cannot be stored or assigned; a stored `root` or unknown role value gets no capabilities. Capabilities:
+
+| Capability | Allows |
+|------------|--------|
+| `files.read` | `files/` listing and pages, raw `view/` |
+| `files.write` | `write`, `append`, `mkfile`, `mkdir`; Titan on `/admin/view/<path>` |
+| `files.delete` | `rm`, `mv` (rename) |
+| `titan.upload` | Plain Titan upload with a certificate |
+| `comments.moderate` | `comments` list and delete |
+| `stats.view` | `stats` and `status` |
+| `logs.view` | `logs` (live, history, find) and the action log `log` |
+| `backup.create` | `backup` |
+| `import.apply` | `import` (Titan import upload, preview, apply, discard, import backups) |
+| `maintenance.toggle` | `maintenance` |
+| `users.manage` | `users` and `do/uadd|udel|uapprove|urole` |
+| `code.write` | Reserved for `root` (no role but `root` has it) |
+
+| Role | Capabilities |
+|------|--------------|
+| `root` | all 12 |
+| `admin` (default for stored entries) | all except `code.write` |
+| `operator` | `files.read`, `stats.view`, `logs.view`, `backup.create`, `import.apply`, `maintenance.toggle` |
+| `editor` | `files.read`, `files.write`, `files.delete`, `titan.upload`, `comments.moderate` |
+| `viewer` | `files.read`, `stats.view` |
+
+- Without the capability a section or action answers `61 Not authorised` (the capability is not named), and its links are not shown. Every page shows `role: <name>`; `/admin/whoami` lists your role and capabilities (never the fingerprint); `/admin/help` lists the table above.
+- Assignment rules, enforced in the service: `root` may assign any stored role and manage any stored entry. A stored administrator with `users.manage` (`admin`) may only assign roles that are a strict subset of its own capabilities and contain neither `users.manage` nor `code.write` (`editor`, `operator`, `viewer`), and may only change or remove entries whose current role also qualifies. Creating, changing or removing an `admin` entry needs `root` (this is stricter than before roles: a stored admin could previously add or remove any admin). `root` can never be assigned.
+- Changes apply at once in this process (other instances after `ADMINS_CACHE_TTL_MS`). A live log stream closes within `LOGS_REAUTH_MS` after its role loses `logs.view`.
 - The list is cached for `ADMINS_CACHE_TTL_MS`. If MongoDB fails or times out (1.5 s), stored administrators are rejected (`61`) until it recovers; `ADMIN_CERT_FINGERPRINTS` administrators keep working. Adding or removing administrators answers `40` while MongoDB is down.
 
 ### Maintenance mode (`/admin/maintenance`)
@@ -581,7 +612,7 @@ Imports a `tar.xz` site archive, such as one made by `/admin/backup`, into `publ
 - Expiry and restart: a waiting archive is deleted after `IMPORT_STAGE_TTL_MS` (the page says so and apply answers `40`). Startup removes everything in the work directory except `backups/`, so a waiting archive does not survive a restart.
 - Logs and audit: audit actions `import-upload`, `import-preview`, `import-apply`, `import-discard` and `import-failed` (path `-`). Log lines carry counts and error codes only, never entry names, content or fingerprints. Import uploads count as admin traffic in the statistics.
 ### Logs (`/admin/logs/`)
-- `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator (checked every 30 s). Stop it by closing the connection or cancelling in your client.
+- `live`: `text/plain` stream with the last 50 lines and then new ones (batched every 250 ms). Limits: `LOGS_LIVE_MAX_CLIENTS` viewers in total and 1 per client address, otherwise `44`; the stream closes after `LOGS_LIVE_MAX_MS`, when the client is too slow, or when the certificate stops being an administrator or its role loses `logs.view` (checked every `LOGS_REAUTH_MS`, 30 s by default). Stop it by closing the connection or cancelling in your client.
 - `history/<all|warn|error>/<page>`: 50 lines per page, newest first, up to page 200, with previous/next links. A text filter (case-insensitive substring, up to 64 characters) is passed as the query, or use `find`.
 - Storage: stdout is unchanged. Entries also go to an in-memory ring (2000 lines) and, when MongoDB is connected, to the collection `logs` in batches every 2 s (queue capped at 1000, oldest dropped) with a TTL index of 7 days. Without MongoDB, history comes from the ring only.
 - Every line is sanitized once when it is ingested: ANSI escapes and control characters become spaces, lines are cut at 500 characters, and `titan://` URLs, query strings, `token=` values, the `ADMIN_TOKEN` value and anything that looks like a certificate fingerprint (64 hex, colon-separated, or any run of 32+ hex digits) are replaced by `[redacted]`. Requests to `/admin/logs` are logged at debug level so viewing logs does not feed the logs.
