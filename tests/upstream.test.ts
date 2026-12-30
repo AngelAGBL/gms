@@ -80,6 +80,11 @@ test('idle and total timeouts cut a stalled or trickling upstream', { skip }, as
     const total = await run({ idleMs: 5000, totalMs: 250 });
     assert.equal(total.status, 20);
     assert.ok(total.elapsed >= 200 && total.elapsed < 1500, `total elapsed ${total.elapsed}`);
+    // Route-configured timeouts (no explicit limits) are used the same way.
+    Object.assign(r, { idleTimeoutMs: 5000, totalTimeoutMs: 250 });
+    const viaRoute = await run({});
+    assert.equal(viaRoute.status, 20);
+    assert.ok(viaRoute.elapsed >= 200 && viaRoute.elapsed < 1500, `route total elapsed ${viaRoute.elapsed}`);
   } finally {
     up.close();
   }

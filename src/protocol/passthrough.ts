@@ -3,7 +3,7 @@ import logger from '../config/logger.ts';
 import { MAX_PASSTHROUGH_CONCURRENT, UPSTREAM_IDLE_TIMEOUT_MS, UPSTREAM_TOTAL_TIMEOUT_MS } from '../constants.ts';
 import type { SiteRoute } from '../runtime/site-routes.ts';
 import { buildUpstreamProxyHeader } from './proxy.ts';
-/** Overrides for the relay timeouts (tests); defaults are the UPSTREAM_*_TIMEOUT_MS constants. */
+/** Overrides for the relay timeouts (tests); default is the route's `idle_timeout_ms`/`total_timeout_ms`. */
 export interface RelayLimits {
   idleMs?: number;
   totalMs?: number;
@@ -40,8 +40,8 @@ export function relayPassthrough(
   info: PassthroughInfo,
   limits: RelayLimits = {}
 ): void {
-  const idleMs = limits.idleMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
-  const totalMs = limits.totalMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
+  const idleMs = limits.idleMs ?? route.idleTimeoutMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
+  const totalMs = limits.totalMs ?? route.totalTimeoutMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
   const up = route.upstream!;
   const label = `${info.sni ?? '(no SNI)'} -> ${up.host}:${up.port}`;
   let finished = false;

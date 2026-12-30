@@ -66,8 +66,8 @@ export function proxyToUpstream(
   req: UpstreamRequest,
   limits: RelayLimits = {}
 ): Promise<number> {
-  const idleMs = limits.idleMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
-  const totalMs = limits.totalMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
+  const idleMs = limits.idleMs ?? route.idleTimeoutMs ?? UPSTREAM_IDLE_TIMEOUT_MS;
+  const totalMs = limits.totalMs ?? route.totalTimeoutMs ?? UPSTREAM_TOTAL_TIMEOUT_MS;
   const up = route.upstream!;
   const label = `${req.hostname}/${sanitizeLabel(req.pathname.slice(0, 200))} -> ${up.host}:${up.port}`;
   const line = buildUpstreamRequest(route, req.pathname, req.rawQuery);

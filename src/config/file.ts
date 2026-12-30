@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parse } from 'yaml';
 import { ConfigError, normalizeFingerprint } from './common.ts';
 import { DEFAULT_PROXY_FIELDS, PROXY_FIELDS, TERMINATION_ONLY, V1_FIELDS, type ProxyField } from './proxy-fields.ts';
-import { DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES, MAX_PASSTHROUGH_MAX_REQUEST_BYTES } from '../constants.ts';
+import { DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES, MAX_PASSTHROUGH_MAX_REQUEST_BYTES, UPSTREAM_IDLE_TIMEOUT_MS, UPSTREAM_TOTAL_TIMEOUT_MS } from '../constants.ts';
 /** Config files larger than this are refused. */
 export const MAX_CONFIG_BYTES = 256 * 1024;
 export const MAX_ROUTES = 64;
@@ -13,6 +13,10 @@ export const MAX_UPSTREAM_TIMEOUT_MS = 60_000;
 export const DEFAULT_UPSTREAM_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_UPSTREAM_MAX_BYTES = 256 * 1024 * 1024;
 export const DEFAULT_UPSTREAM_PORT = 1965;
+/** Ranges of `idle_timeout_ms` and `total_timeout_ms` (defaults are UPSTREAM_IDLE/TOTAL_TIMEOUT_MS). */
+export const MIN_RELAY_TIMEOUT_MS = 1_000;
+export const MAX_RELAY_IDLE_TIMEOUT_MS = 600_000;
+export const MAX_RELAY_TOTAL_TIMEOUT_MS = 3_600_000;
 export type RouteType = 'files' | 'static' | 'dynamic' | 'proxy';
 export type SendProxy = 'none' | 'v1' | 'v2';
 export type TlsMode = 'terminate' | 'passthrough';
@@ -55,6 +59,10 @@ export interface FileRoute {
   tlsMode: TlsMode;
   timeoutMs: number;
   maxResponseBytes: number;
+  /** Proxy only: max time without upstream bytes (`idle_timeout_ms`). */
+  idleTimeoutMs: number;
+  /** Proxy only: max duration of one relayed response or connection (`total_timeout_ms`). */
+  totalTimeoutMs: number;
   /** Pass-through only: client->upstream byte cap (includes the replayed ClientHello). */
   maxRequestBytes: number;
 }
@@ -203,7 +211,7 @@ function parseUpstream(v: unknown, src: string, key: string): { host: string; po
   }
   return { host, port };
 }
-const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'proxy_fields', 'tls_mode', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes', 'max_request_bytes'];
+const PROXY_ONLY = ['upstream', 'send_proxy_protocol', 'proxy_fields', 'tls_mode', 'tls_fingerprint', 'tls_insecure', 'timeout_ms', 'max_response_bytes', 'max_request_bytes', 'idle_timeout_ms', 'total_timeout_ms'];
 function parseRoute(v: unknown, src: string, key: string): FileRoute {
   const o = asObject(v, src, key);
   checkKeys(o, ['host', 'path', 'type', 'root', ...PROXY_ONLY], src, key);
@@ -220,6 +228,8 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
     tlsMode: 'terminate',
     timeoutMs: DEFAULT_UPSTREAM_TIMEOUT_MS,
     maxResponseBytes: DEFAULT_UPSTREAM_MAX_BYTES,
+    idleTimeoutMs: UPSTREAM_IDLE_TIMEOUT_MS,
+    totalTimeoutMs: UPSTREAM_TOTAL_TIMEOUT_MS,
     maxRequestBytes: DEFAULT_PASSTHROUGH_MAX_REQUEST_BYTES,
   };
   if (o.host !== undefined) {
@@ -286,6 +296,16 @@ function parseRoute(v: unknown, src: string, key: string): FileRoute {
   if (o.timeout_ms !== undefined) route.timeoutMs = asInt(o.timeout_ms, src, `${key}.timeout_ms`, 100, MAX_UPSTREAM_TIMEOUT_MS);
   if (o.max_response_bytes !== undefined) {
     route.maxResponseBytes = asInt(o.max_response_bytes, src, `${key}.max_response_bytes`, 1024, MAX_UPSTREAM_MAX_BYTES);
+  }
+  if (o.idle_timeout_ms !== undefined) {
+    route.idleTimeoutMs = asInt(o.idle_timeout_ms, src, `${key}.idle_timeout_ms`, MIN_RELAY_TIMEOUT_MS, MAX_RELAY_IDLE_TIMEOUT_MS);
+  }
+  if (o.total_timeout_ms !== undefined) {
+    route.totalTimeoutMs = asInt(o.total_timeout_ms, src, `${key}.total_timeout_ms`, MIN_RELAY_TIMEOUT_MS, MAX_RELAY_TOTAL_TIMEOUT_MS);
+  }
+  if (route.totalTimeoutMs < route.idleTimeoutMs) {
+    const k = o.total_timeout_ms !== undefined ? 'total_timeout_ms' : 'idle_timeout_ms';
+    throw fail(src, `${key}.${k}`, `total_timeout_ms (${route.totalTimeoutMs}) must be >= idle_timeout_ms (${route.idleTimeoutMs})`);
   }
   if (o.max_request_bytes !== undefined) {
     route.maxRequestBytes = asInt(o.max_request_bytes, src, `${key}.max_request_bytes`, 1024, MAX_PASSTHROUGH_MAX_REQUEST_BYTES);

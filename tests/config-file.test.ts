@@ -72,6 +72,8 @@ test('upstream defaults', () => {
   assert.deepEqual(r.upstream, { host: 'up.example', port: 1965 });
   assert.equal(r.timeoutMs, 10_000);
   assert.equal(r.maxResponseBytes, 10 * 1024 * 1024);
+  assert.equal(r.idleTimeoutMs, 30_000);
+  assert.equal(r.totalTimeoutMs, 120_000);
   assert.equal(r.sendProxyProtocol, 'none');
   assert.equal(r.tlsInsecure, false);
 });
@@ -304,4 +306,38 @@ test('admin.mongodb is parsed as a boolean', () => {
   assert.equal(parseConfigFile('admin:\n  mongodb: true\n', 'config.yml').admin.mongodb, true);
   assert.equal(parseConfigFile('admin:\n  mongodb: false\n', 'config.yml').admin.mongodb, false);
   assert.equal(parseConfigFile('admin: {}\n', 'config.yml').admin.mongodb, undefined);
+});
+
+test('idle_timeout_ms and total_timeout_ms: defaults, valid values and size limits untouched', () => {
+  const base = 'routes:\n  - type: proxy\n    upstream: gemini://x\n';
+  const pt = parseConfigFile(`${PT}    host: a.pt.test\n`).routes[0];
+  assert.equal(pt.idleTimeoutMs, 30_000);
+  assert.equal(pt.totalTimeoutMs, 120_000);
+  const r = parseConfigFile(`${PT}    host: a.pt.test\n    idle_timeout_ms: 60000\n    total_timeout_ms: 1800000\n    max_request_bytes: 2048\n    max_response_bytes: 4096\n`).routes[0];
+  assert.equal(r.idleTimeoutMs, 60_000);
+  assert.equal(r.totalTimeoutMs, 1_800_000);
+  assert.equal(r.maxRequestBytes, 2048);
+  assert.equal(r.maxResponseBytes, 4096);
+  const n = parseConfigFile(`${base}    idle_timeout_ms: 1000\n    total_timeout_ms: 1000\n`).routes[0];
+  assert.equal(n.idleTimeoutMs, 1000);
+  assert.equal(n.totalTimeoutMs, 1000);
+  const mx = parseConfigFile(`${base}    idle_timeout_ms: 600000\n    total_timeout_ms: 3600000\n`).routes[0];
+  assert.equal(mx.totalTimeoutMs, 3_600_000);
+  assert.equal(parseConfigFile(`${base}    total_timeout_ms: 900000\n`).routes[0].idleTimeoutMs, 30_000);
+  assert.equal(parseConfigFile(`${base}    idle_timeout_ms: 5000\n`).routes[0].totalTimeoutMs, 120_000);
+});
+test('idle_timeout_ms and total_timeout_ms rejections', () => {
+  const base = 'routes:\n  - type: proxy\n    upstream: gemini://x\n';
+  const bad: Array<[string, RegExp]> = [
+    [`${base}    idle_timeout_ms: 999`, /routes\[0\]\.idle_timeout_ms/],
+    [`${base}    idle_timeout_ms: 600001`, /routes\[0\]\.idle_timeout_ms/],
+    [`${base}    idle_timeout_ms: abc`, /routes\[0\]\.idle_timeout_ms/],
+    [`${base}    total_timeout_ms: 999`, /routes\[0\]\.total_timeout_ms/],
+    [`${base}    total_timeout_ms: 3600001`, /routes\[0\]\.total_timeout_ms/],
+    [`${base}    idle_timeout_ms: 20000\n    total_timeout_ms: 10000`, /total_timeout_ms: total_timeout_ms \(10000\) must be >= idle_timeout_ms \(20000\)/],
+    [`${base}    idle_timeout_ms: 200000`, /idle_timeout_ms: total_timeout_ms \(120000\) must be >= idle_timeout_ms \(200000\)/],
+    ['routes:\n  - type: static\n    idle_timeout_ms: 5000', /idle_timeout_ms: only allowed when type is proxy/],
+    ['routes:\n  - type: files\n    total_timeout_ms: 5000', /total_timeout_ms: only allowed when type is proxy/],
+  ];
+  for (const [text, re] of bad) assert.throws(() => parseConfigFile(text), re, text);
 });

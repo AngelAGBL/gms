@@ -127,5 +127,80 @@ describe('pass-through limits', () => {
         up.close();
       }
     });
+    // Upstream that trickles one byte every 30 ms; the route's timeouts (no `limits` argument) decide.
+    async function trickle(timeouts: { idleTimeoutMs: number; totalTimeoutMs: number }, holdMs: number) {
+      const up = net.createServer((s) => {
+        s.on('error', () => {});
+        const t = setInterval(() => s.write('x'), 30);
+        s.on('close', () => clearInterval(t));
+      });
+      const upPort = await listen(up);
+      const { local, remote, close } = await pair();
+      try {
+        assert.equal(acquirePassthroughSlot(), true);
+        const t0 = Date.now();
+        relayPassthrough(local, { ...route, ...timeouts, upstream: { host: '127.0.0.1', port: upPort } } as SiteRoute, info);
+        remote.resume();
+        while (activePassthroughs() !== 0 && Date.now() - t0 < holdMs) await new Promise((r) => setTimeout(r, 10));
+        return { cut: activePassthroughs() === 0, elapsed: Date.now() - t0 };
+      } finally {
+        close();
+        up.close();
+        await waitFor(() => activePassthroughs() === 0);
+      }
+    }
+    test('route.totalTimeoutMs: a small value cuts a slow transfer, a large one does not', async () => {
+      const small = await trickle({ idleTimeoutMs: 1000, totalTimeoutMs: 250 }, 1500);
+      assert.equal(small.cut, true);
+      assert.ok(small.elapsed >= 200 && small.elapsed < 1500, `elapsed ${small.elapsed}`);
+      const large = await trickle({ idleTimeoutMs: 1000, totalTimeoutMs: 60_000 }, 700);
+      assert.equal(large.cut, false);
+    });
+    test('route.idleTimeoutMs cuts a silent upstream; the limits argument overrides the route', async () => {
+      const up = net.createServer((s) => s.on('error', () => {}));
+      const upPort = await listen(up);
+      const a = await pair();
+      try {
+        assert.equal(acquirePassthroughSlot(), true);
+        const t0 = Date.now();
+        relayPassthrough(a.local, { ...route, idleTimeoutMs: 150, totalTimeoutMs: 60_000, upstream: { host: '127.0.0.1', port: upPort } } as SiteRoute, info);
+        await waitFor(() => activePassthroughs() === 0);
+        const elapsed = Date.now() - t0;
+        assert.ok(elapsed >= 100 && elapsed < 1500, `elapsed ${elapsed}`);
+      } finally {
+        a.close();
+      }
+      const b = await pair();
+      try {
+        assert.equal(acquirePassthroughSlot(), true);
+        const t0 = Date.now();
+        relayPassthrough(b.local, { ...route, idleTimeoutMs: 60_000, totalTimeoutMs: 60_000, upstream: { host: '127.0.0.1', port: upPort } } as SiteRoute, info, { idleMs: 150 });
+        await waitFor(() => activePassthroughs() === 0);
+        assert.ok(Date.now() - t0 < 1500);
+      } finally {
+        b.close();
+        up.close();
+      }
+    });
+    test('size limits still apply with custom timeouts', async () => {
+      const up = net.createServer((s) => {
+        s.on('error', () => {});
+        s.once('data', () => s.write(Buffer.alloc(4096, 1)));
+      });
+      const upPort = await listen(up);
+      const { local, remote, close } = await pair();
+      try {
+        assert.equal(acquirePassthroughSlot(), true);
+        let got = 0;
+        remote.on('data', (c) => (got += c.length));
+        relayPassthrough(local, { ...route, maxResponseBytes: 1024, idleTimeoutMs: 60_000, totalTimeoutMs: 60_000, upstream: { host: '127.0.0.1', port: upPort } } as SiteRoute, info);
+        await waitFor(() => activePassthroughs() === 0);
+        assert.ok(got <= 1024);
+        assert.equal(local.destroyed, true);
+      } finally {
+        close();
+        up.close();
+      }
+    });
   });
 });
