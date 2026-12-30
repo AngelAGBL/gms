@@ -302,6 +302,25 @@ test('reserved names are skipped by default and applied with allowRouteFiles; ad
   assert.deepEqual(fs.readdirSync(root).sort(), ['+route.ts', IMPORT_DIR_NAME, 'ok.gmi', 'sub']);
   assert.ok(fs.existsSync(path.join(root, 'sub/.styles.ts')));
 });
+test('explicit allowRoute overrides the env flag; the analysis cache is keyed by it', async () => {
+  const buf = T.tar(T.file('+route.ts', 'x'), T.file('ok.gmi', 'x'));
+  env.cfg.allowRouteFiles = true;
+  resetState();
+  await stage(buf);
+  // Env flag on but the applier is not root (effective false): routes are skipped.
+  const off = await analyze(root, undefined, { allowRoute: false });
+  assert.equal(off.counts.skipped, 1);
+  // Same staged archive, other permission: recomputed, not served from the cache.
+  const on = await analyze(root, undefined, { allowRoute: true });
+  assert.equal(on.counts.skipped, 0);
+  assert.equal(on.counts.files, 2);
+  // Applying with a different permission than the analysis is refused.
+  assert.equal(await failCode(apply(root, `import ${on.sha8}`, undefined, { allowRoute: false })), 'NOT_ANALYZED');
+  const again = await analyze(root, undefined, { allowRoute: false });
+  await apply(root, `import ${again.sha8}`, undefined, { allowRoute: false });
+  assert.ok(!fs.existsSync(path.join(root, '+route.ts')));
+  assert.ok(fs.existsSync(path.join(root, 'ok.gmi')));
+});
 test('wrong confirmation, wrong sha, expired staging', async () => {
   makeSite();
   const before = hashTree();

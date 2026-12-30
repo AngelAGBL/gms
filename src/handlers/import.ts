@@ -5,6 +5,7 @@ import { StatusCode } from '../constants.ts';
 import { t } from '../utils/i18n.ts';
 import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
 import { audit } from '../services/auth.ts';
+import { codeGrantFor } from '../services/files.ts';
 import type { Capability, Principal } from '../services/roles.ts';
 import { ImportError } from '../services/import-tar.ts';
 import {
@@ -67,7 +68,12 @@ export async function handleImport(c: ImportCtx, tail: string[], input: string):
   return c.send(StatusCode.NOT_FOUND, 'Not Found');
 }
 
+/** Route/style files are imported only when IMPORT_ALLOW_ROUTE_FILES is on AND the applier is root AND ADMIN_CODE_EDIT is on. */
+function routeAllowed(c: ImportCtx): boolean {
+  return config.import.allowRouteFiles && codeGrantFor(c.principal) !== undefined;
+}
 async function importPage(c: ImportCtx, input: string): Promise<void> {
+  const allowRoute = routeAllowed(c);
   const lines = [...c.head(t('imp_title')), '', t('imp_intro'), '', ...c.flash(input)];
   if (!config.import.enabled) {
     lines.push(`⚠ ${t('imp_disabled')}`, ...c.navLinks());
@@ -84,7 +90,7 @@ async function importPage(c: ImportCtx, input: string): Promise<void> {
     `* ${t('imp_limits', size(i.maxSize), size(i.maxUnpackedBytes), i.maxEntries, Math.round(i.stageTtlMs / 60000))}`,
     t('imp_merge_note')
   );
-  if (i.allowRouteFiles) lines.push('', `⚠ ${t('imp_route_warn')}`);
+  if (allowRoute) lines.push('', `⚠ ${t('imp_route_warn')}`);
   lines.push(...c.sec('imp_sec_archive'));
   const busy = getState().busy;
   const staged = getStaged();
@@ -95,8 +101,8 @@ async function importPage(c: ImportCtx, input: string): Promise<void> {
     const { signal, dispose } = socketAbort(c.socket);
     let res: AnalysisResult | null = null;
     try {
-      const cached = getState().analysis !== null;
-      res = await analyze(PUBLIC_ROOT, signal);
+      const cached = getState().analysis?.allowRoute === allowRoute;
+      res = await analyze(PUBLIC_ROOT, signal, { allowRoute });
       if (!cached) {
         audit('import-preview', '-', 'cert', c.address);
         logger.info(`Import preview: ${res.status}, ${res.counts.files} files, ${res.counts.dirs} dirs via cert from ${c.address}`);
@@ -145,7 +151,7 @@ function previewLines(c: ImportCtx, r: AnalysisResult): string[] {
     for (const [reason, count] of reasons) out.push(`  * ${t('imp_reason_' + reason)}: ${count}`);
     for (const s of r.samples.skipped) out.push(`> ${L(s)}`);
   }
-  if (config.import.allowRouteFiles) out.push('', `⚠ ${t('imp_route_warn')}`);
+  if (routeAllowed(c)) out.push('', `⚠ ${t('imp_route_warn')}`);
   if (r.status === 'blocked') {
     out.push('', `⚠ ${t('imp_blocked', n.blocked)}`);
     for (const s of r.samples.blocked) out.push(`> ${L(s)}`);
@@ -165,7 +171,7 @@ function failMeta(code: string): [number, string] {
 async function importApply(c: ImportCtx, rawInput: string): Promise<void> {
   const { signal, dispose } = socketAbort(c.socket);
   try {
-    const res = await analyze(PUBLIC_ROOT, signal);
+    const res = await analyze(PUBLIC_ROOT, signal, { allowRoute: routeAllowed(c) });
     if (res.status !== 'ok') {
       return c.send(StatusCode.TEMPORARY_FAILURE, t('imp_failed', res.status === 'blocked' ? 'BLOCKED' : 'NOT_ANALYZED'));
     }
@@ -176,7 +182,7 @@ async function importApply(c: ImportCtx, rawInput: string): Promise<void> {
     } catch {
       return c.send(StatusCode.BAD_REQUEST, t('err_bad'));
     }
-    const r = await apply(PUBLIC_ROOT, text, signal);
+    const r = await apply(PUBLIC_ROOT, text, signal, { allowRoute: routeAllowed(c) });
     logger.info(`Import applied: ${r.files} files, ${r.dirs} dirs, ${r.overwritten} overwritten via cert from ${c.address}`);
     audit('import-apply', '-', 'cert', c.address);
     c.send(StatusCode.REDIRECT_TEMPORARY, `${c.base}/import?done-iapply`);

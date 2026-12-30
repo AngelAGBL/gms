@@ -85,7 +85,7 @@ const state: {
   busy: Busy;
   root: string | null;
   staged: Staged | null;
-  analysis: (AnalysisResult & { sha: string }) | null;
+  analysis: (AnalysisResult & { sha: string; allowRoute: boolean }) | null;
   expired: boolean;
   lastResult: LastResult | null;
 } = { busy: null, root: null, staged: null, analysis: null, expired: false, lastResult: null };
@@ -239,7 +239,11 @@ function requireStaged(): Staged {
 }
 // ---------------------------------------------------------------- shared helpers
 const printable = (s: string) => s.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '?').slice(0, SAMPLE_CUT);
-function limitsFor(size: number): ImportLimits {
+/** Effective route-file permission: callers pass the env flag AND root AND ADMIN_CODE_EDIT; the bare env flag is the default. */
+export interface RouteOpts {
+  allowRoute?: boolean;
+}
+function limitsFor(size: number, allowRoute: boolean): ImportLimits {
   const c = env.cfg;
   return {
     compressedSize: size,
@@ -248,7 +252,7 @@ function limitsFor(size: number): ImportLimits {
     maxEntries: c.maxEntries,
     maxRatio: c.maxRatio,
     timeoutMs: c.timeoutMs,
-    allowRoute: c.allowRouteFiles,
+    allowRoute,
   };
 }
 async function sha256File(file: string, signal?: AbortSignal): Promise<string> {
@@ -287,14 +291,17 @@ async function inspectTarget(root: string, segments: string[], isDir: boolean): 
 }
 // ---------------------------------------------------------------- analysis
 /** Dry run: parses the staged archive, writes nothing outside the work dir. Result is cached per archive. */
-export async function analyze(root: string, signal?: AbortSignal): Promise<AnalysisResult> {
+export async function analyze(root: string, signal?: AbortSignal, opts: RouteOpts = {}): Promise<AnalysisResult> {
   lock('analyze');
   try {
+    const allowRoute = opts.allowRoute ?? env.cfg.allowRouteFiles;
     const staged = requireStaged();
-    if (state.analysis) return state.analysis;
+    // The cached analysis is only valid for the route-file permission it was computed with.
+    if (state.analysis && state.analysis.allowRoute === allowRoute) return state.analysis;
     const file = path.join(workDir(root), 'archive.tar.xz');
-    const res: AnalysisResult & { sha: string } = {
+    const res: AnalysisResult & { sha: string; allowRoute: boolean } = {
       sha: '',
+      allowRoute,
       status: 'ok',
       sha8: '',
       counts: { dirs: 0, files: 0, bytes: 0, skipped: 0, overwrite: 0, created: 0, blocked: 0, skippedByReason: {} },
@@ -335,7 +342,7 @@ export async function analyze(root: string, signal?: AbortSignal): Promise<Analy
       },
     };
     const progress: ParseProgress = { ended: false };
-    const limits = limitsFor(staged.size);
+    const limits = limitsFor(staged.size, allowRoute);
     try {
       const [sha] = await Promise.all([
         sha256File(file, signal),
@@ -600,8 +607,9 @@ async function journaledMerge(
  * Applies the analyzed archive as a merge. Needs the confirmation text `import <sha8>`. The abort
  * signal is honored until the first journal entry and ignored afterwards.
  */
-export async function apply(root: string, confirmText: string, signal?: AbortSignal): Promise<ApplyResult> {
+export async function apply(root: string, confirmText: string, signal?: AbortSignal, opts: RouteOpts = {}): Promise<ApplyResult> {
   lock('apply');
+  const allowRoute = opts.allowRoute ?? env.cfg.allowRouteFiles;
   const work = workDir(root);
   const stage = path.join(work, 'stage');
   try {
@@ -610,6 +618,7 @@ export async function apply(root: string, confirmText: string, signal?: AbortSig
     const staged = requireStaged();
     const analysis = state.analysis;
     if (!analysis || analysis.status === 'invalid') throw new ImportError('NOT_ANALYZED');
+    if (analysis.allowRoute !== allowRoute) throw new ImportError('NOT_ANALYZED');
     if (analysis.status === 'blocked') throw new ImportError('BLOCKED');
     if (!safeEqual(confirmText, `import ${analysis.sha8}`)) throw new ImportError('CONFIRM');
     await ensureWorkDir(root);
@@ -617,7 +626,7 @@ export async function apply(root: string, confirmText: string, signal?: AbortSig
     await rmAll(path.join(work, 'trash'));
     await fs.mkdir(stage, { mode: 0o700 });
     const file = path.join(work, 'archive.tar.xz');
-    const limits = limitsFor(staged.size);
+    const limits = limitsFor(staged.size, allowRoute);
     const out: Extracted = { files: [], dirs: [], bytes: 0 };
     const progress: ParseProgress = { ended: false };
     const { sink, closeOpen } = stageSink(stage, out);
