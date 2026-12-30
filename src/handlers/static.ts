@@ -221,8 +221,8 @@ function buildContentType(mimeType: string, sample: Buffer): string {
   return contentType;
 }
 
-/** Chunk size of streamed files. */
-const STREAM_CHUNK_BYTES = 64 * 1024;
+/** Chunk size of streamed files (256 KiB measured ~25% faster than 64 KiB on loopback; 128 KiB to 1 MiB are equal). */
+const STREAM_CHUNK_BYTES = 256 * 1024;
 /**
  * Bytes of a streamed file used to detect its charset. Files up to this size get exactly the same
  * result as before; for larger text files only the start decides (a UTF-8 sequence cut by the

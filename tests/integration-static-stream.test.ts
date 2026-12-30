@@ -101,6 +101,17 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(r.sha, bigHash);
     });
 
+    test('files around the 256 KiB read-chunk boundaries arrive byte for byte', async () => {
+      const K = 1024;
+      for (const size of [256 * K - 1, 256 * K, 256 * K + 1, 512 * K, 700 * K + 3]) {
+        const data = crypto.randomBytes(size);
+        w(srv, `edge-${size}.bin`, data);
+        const r = await download(`/edge-${size}.bin`);
+        assert.equal(r.header, '20 application/octet-stream');
+        assert.equal(r.bytes, size);
+        assert.equal(r.sha, crypto.createHash('sha256').update(data).digest('hex'));
+      }
+    });
     test('concurrent downloads keep server memory far below the total size', async () => {
       await G('/index.gmi');
       const pid = srv.proc.pid!;
