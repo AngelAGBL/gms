@@ -3,12 +3,12 @@ import logger from '../config/logger.ts';
 import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
 import { isAllowedDomain } from '../utils/validation.ts';
-import { SafePathError, encodePathForUrl, isShadowedPath, resolveSafePath } from '../utils/safe-path.ts';
+import { SafePathError, encodePathForUrl, isCodeName, isShadowedPath, resolveSafePath } from '../utils/safe-path.ts';
 import { audit, authenticateEffective, checkRate, recordFail } from '../services/auth.ts';
 import { recordRejected, resolvePrincipal } from '../services/admins.ts';
 import { can, type Capability } from '../services/roles.ts';
 import { recordTitan } from '../services/stats.ts';
-import { FileError, abortWrite, beginWrite, commitWrite } from '../services/files.ts';
+import { FileError, abortWrite, beginWrite, codeGrantFor, commitWrite } from '../services/files.ts';
 import { ImportError, beginUpload } from '../services/import.ts';
 import { PUBLIC_ROOT } from '../utils/safe-path.ts';
 import type { FileHandle } from 'node:fs/promises';
@@ -255,6 +255,14 @@ export async function handleTitan(
     if (auth.method === 'cert' && !can(auth.principal, needed)) {
       return reply(StatusCode.CERTIFICATE_NOT_AUTHORISED, 'Not authorised');
     }
+    // Code names (`+x`, `.styles.*`, `.matchers.*`) are written by a root certificate only, and only
+    // while ADMIN_CODE_EDIT is on. A token never qualifies. Titan cannot ask for a confirmation.
+    const isCode = !isImport && target.rel.split('/').some(isCodeName);
+    const grant = isCode && auth.method === 'cert' ? codeGrantFor(auth.principal) : undefined;
+    if (isCode && !grant) {
+      audit('code-denied', target.rel, auth.method, clientAddress);
+      return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
+    }
     const maxSize = isImport ? config.import.maxSize : config.titanMaxSize;
     if (isImport && req.size === 0) return reply(StatusCode.BAD_REQUEST, 'Bad Request: empty archive');
     if (req.size > maxSize) {
@@ -264,7 +272,7 @@ export async function handleTitan(
     let rel = '';
     if (!isImport) {
       try {
-        rel = (await resolveSafePath(target.rel)).rel;
+        rel = (await resolveSafePath(target.rel, { allowCode: grant !== undefined })).rel;
       } catch (error) {
         if (error instanceof SafePathError && error.code === 'FORBIDDEN') {
           return reply(StatusCode.PERMANENT_FAILURE, 'Path not allowed');
@@ -284,7 +292,7 @@ export async function handleTitan(
     try {
       if (isImport) pending = await beginUpload(PUBLIC_ROOT);
       else {
-        const w = await beginWrite(rel);
+        const w = await beginWrite(rel, grant);
         pending = { fh: w.fh, commit: () => commitWrite(w), abort: () => abortWrite(w) };
       }
     } catch (error) {
@@ -324,7 +332,8 @@ export async function handleTitan(
       if (auth.method === 'cert') {
         let still = false;
         try {
-          still = can(await resolvePrincipal(auth.fingerprint), needed);
+          const now = await resolvePrincipal(auth.fingerprint);
+          still = can(now, needed) && (!isCode || codeGrantFor(now) !== undefined);
         } catch {
           still = false;
         }
@@ -357,7 +366,7 @@ export async function handleTitan(
       if (isImport) logger.info(`Titan import upload: ${total} bytes via ${auth.method} from ${clientAddress}`);
       else logger.info(`Titan ${isView ? 'view write' : 'upload'}: ${rel} ${total} bytes via ${auth.method} from ${clientAddress}`);
       recordTitan({ status: StatusCode.REDIRECT_TEMPORARY, bytes: total, address: clientAddress, admin: adminWrite });
-      audit(isImport ? 'import-upload' : isView ? 'titan-view-write' : 'titan-upload', isImport ? '-' : rel, auth.method, clientAddress);
+      audit(isImport ? 'import-upload' : isCode ? 'titan-code-write' : isView ? 'titan-view-write' : 'titan-upload', isImport ? '-' : rel, auth.method, clientAddress);
       const where = isImport ? `${config.adminPath}/import` : isView ? `${config.adminPath}/view/${encodePathForUrl(rel)}` : encodePathForUrl(rel);
       sendAndDrain(StatusCode.REDIRECT_TEMPORARY, `gemini://${req.host}${portPart}/${where}`);
     };
