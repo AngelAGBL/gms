@@ -125,9 +125,11 @@ export function parseAdminPath(raw: string | undefined): string {
 export interface AdminSettings {
   path: string;
   enabled: boolean;
+  /** Master switch for writing route/code files (root only); false blocks everyone. */
+  codeEdit: boolean;
 }
 /**
- * Admin panel settings. ADMIN_PATH / ADMIN_ENABLED (when defined) beat the `admin:` file section,
+ * Admin panel settings. ADMIN_PATH / ADMIN_ENABLED / ADMIN_CODE_EDIT (when defined) beat the `admin:` file section,
  * which beats the defaults (`admin`, enabled). ADMIN_ENABLED accepts only `true` or `false`.
  */
 export function mergeAdminSettings(env: Record<string, string | undefined>, file: FileConfig['admin'] = {}): AdminSettings {
@@ -137,7 +139,13 @@ export function mergeAdminSettings(env: Record<string, string | undefined>, file
     if (v !== 'true' && v !== 'false') throw new ConfigError('ADMIN_ENABLED must be true or false');
     enabled = v === 'true';
   }
-  return { path: env.ADMIN_PATH !== undefined ? parseAdminPath(env.ADMIN_PATH) : (file.path ?? 'admin'), enabled };
+  let codeEdit = file.code_edit ?? true;
+  if (env.ADMIN_CODE_EDIT !== undefined) {
+    const v = env.ADMIN_CODE_EDIT.trim();
+    if (v !== 'true' && v !== 'false') throw new ConfigError('ADMIN_CODE_EDIT must be true or false');
+    codeEdit = v === 'true';
+  }
+  return { path: env.ADMIN_PATH !== undefined ? parseAdminPath(env.ADMIN_PATH) : (file.path ?? 'admin'), enabled, codeEdit };
 }
 export interface ServerSettings {
   allowedDomains: string[];
@@ -217,6 +225,8 @@ export const config = {
   adminEnabled: adminToken !== '' || fingerprints.valid.length > 0,
   /** The admin panel needs at least one authorized certificate fingerprint (the token never opens it). */
   adminPanelEnabled: fingerprints.valid.length > 0 && adminSettings.enabled,
+  /** Root may write route and code files (`+x`, `.styles.*`, `.matchers.*`); false blocks everyone. */
+  adminCodeEdit: adminSettings.codeEdit,
   /** Startup diagnostics about ignored credentials (no secret values). */
   adminWarnings: {
     tokenTooShort: rawAdminToken !== '' && adminToken === '',
@@ -233,6 +243,8 @@ export const config = {
   /** Live log stream limits: concurrent viewers (total) and maximum stream duration. */
   logsLiveMaxClients: parsePositiveInt(process.env.LOGS_LIVE_MAX_CLIENTS, 3, 10),
   logsLiveMaxMs: parsePositiveInt(process.env.LOGS_LIVE_MAX_MS, 600_000, 3_600_000),
+  /** How often a live log stream re-checks that its admin still holds logs.view. */
+  logsReauthMs: Math.max(1000, parsePositiveInt(process.env.LOGS_REAUTH_MS, 30_000, 300_000)),
   /** Days of hourly/daily statistics kept (memory and MongoDB TTL). */
   statsRetentionDays: parsePositiveInt(process.env.STATS_RETENTION_DAYS, 30, 90),
   /** Site backup (tar.xz): max source and compressed bytes, time cap, and size above which a confirmation is asked. */

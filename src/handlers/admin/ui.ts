@@ -7,6 +7,7 @@ import { t } from '../../utils/i18n.ts';
 import { encodePathForUrl, sanitizeLabel } from '../../utils/safe-path.ts';
 import { audit } from '../../services/auth.ts';
 import { labelForFingerprint } from '../../services/admins.ts';
+import { can, type Capability, type Principal } from '../../services/roles.ts';
 
 export class InputError extends Error {}
 
@@ -83,9 +84,11 @@ export interface Ctx {
   hostname: string;
   /** Fingerprint of the authenticated certificate (never logged or shown). */
   fingerprint: string | null;
+  /** Who is acting and what they may do. Resolved once per request from the certificate. */
+  principal: Principal;
 }
 
-const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|maint|uadd|udel|uapprove|idiscard|iapply)$/;
+const FLASH_RE = /^done-(write|append|mkfile|mkdir|mv|rm|cdel|maint|uadd|udel|uapprove|urole|idiscard|iapply)$/;
 
 /** Suffix for redirects: the target page shows a result line for it. */
 export const done = (action: string) => `?done-${action}`;
@@ -131,27 +134,31 @@ export function breadcrumbs(c: Ctx, rel: string): string[] {
 /** Section heading plus one-line description. */
 export const sec = (key: string) => ['', `## ${t(key)}`];
 
-/** Consistent navigation block shown at the end of every page. */
+/** Link lines shown only when the principal holds the capability (`null` = everyone). */
+const navEntries = (c: Ctx): Array<[Capability | null, string]> => [
+  ['files.read', `=> ${c.base}/files/ 📁 ${t('files')}`],
+  ['comments.moderate', `=> ${c.base}/comments 💬 ${t('comments')}`],
+  ['users.manage', `=> ${c.base}/users 👤 ${t('users')}`],
+  ['logs.view', `=> ${c.base}/logs/ 📜 ${t('logs')}`],
+  ['stats.view', `=> ${c.base}/stats 📈 ${t('stats')}`],
+  ['backup.create', `=> ${c.base}/backup 💾 ${t('backup')}`],
+  ['import.apply', `=> ${c.base}/import 📥 ${t('import')}`],
+  ['stats.view', `=> ${c.base}/status 📊 ${t('status')}`],
+  ['logs.view', `=> ${c.base}/log 🕘 ${t('log')}`],
+  [null, `=> ${c.base}/whoami 🪪 ${t('whoami')}`],
+  [null, `=> ${c.base}/help ❓ ${t('help')}`],
+];
+/** Consistent navigation block shown at the end of every page (only links the principal may use). */
 export function navLinks(c: Ctx, skipDashboard = false): string[] {
   return [
     '',
     `## ${t('nav')}`,
     ...(skipDashboard ? [] : [`=> ${c.base}/ 🏠 ${t('dashboard')}`]),
-    `=> ${c.base}/files/ 📁 ${t('files')}`,
-    `=> ${c.base}/comments 💬 ${t('comments')}`,
-    `=> ${c.base}/users 👤 ${t('users')}`,
-    `=> ${c.base}/logs/ 📜 ${t('logs')}`,
-    `=> ${c.base}/stats 📈 ${t('stats')}`,
-    `=> ${c.base}/backup 💾 ${t('backup')}`,
-    `=> ${c.base}/import 📥 ${t('import')}`,
-    `=> ${c.base}/status 📊 ${t('status')}`,
-    `=> ${c.base}/log 🕘 ${t('log')}`,
-    `=> ${c.base}/help ❓ ${t('help')}`,
+    ...navEntries(c).filter(([cap]) => cap === null || can(c.principal, cap)).map(([, line]) => line),
   ];
 }
-
 /** Titles repeat on every page: "# <title>" and the access line. */
-export const head = (c: Ctx, title: string) => [`# ${title}`, t('signed_in', t('m_cert'))];
+export const head = (c: Ctx, title: string) => [`# ${title}`, t('signed_in', t('m_cert')) + ` · ${t('role_line', c.principal.role)}`];
 
 export function recordWrite(c: Ctx, action: string, rel: string) {
   logger.info(`Admin ${action}: ${rel} via cert from ${c.address}`);

@@ -5,6 +5,7 @@ import { StatusCode } from '../constants.ts';
 import { t } from '../utils/i18n.ts';
 import { PUBLIC_ROOT, sanitizeLabel } from '../utils/safe-path.ts';
 import { audit } from '../services/auth.ts';
+import type { Capability, Principal } from '../services/roles.ts';
 import { ImportError } from '../services/import-tar.ts';
 import {
   analyze,
@@ -43,6 +44,9 @@ export interface ImportCtx {
   sec(key: string): string[];
   navLinks(): string[];
   flash(input: string): string[];
+  /** Whoever is acting (the whole section already needs import.apply). */
+  principal: Principal;
+  can(cap: Capability): boolean;
 }
 
 /** Aborts when the client socket closes; `dispose` removes the listener. */

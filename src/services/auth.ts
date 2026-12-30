@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import type tls from 'tls';
 import { config, normalizeFingerprint } from '../config/server.ts';
-import { getEffectiveFingerprints } from './admins.ts';
+import { getEffectiveFingerprints, resolvePrincipal } from './admins.ts';
+import type { Principal } from './roles.ts';
 import { ADMIN_FAIL_WINDOW_MS, ADMIN_MAX_FAILS } from '../constants.ts';
 
 export { normalizeFingerprint };
@@ -61,7 +62,8 @@ export function authenticate(
     : { ok: false, reason: 'no-credentials', certPresented: false };
 }
 
-export type EffectiveAuthResult = AuthResult & { fingerprint: string | null };
+/** `principal` is set for certificate auth only; a token never has one (Titan plain upload only). */
+export type EffectiveAuthResult = AuthResult & { fingerprint: string | null; principal: Principal | null };
 
 /**
  * Like `authenticate`, but accepts env fingerprints plus the stored admins (cached, fail
@@ -74,7 +76,12 @@ export async function authenticateEffective(
 ): Promise<EffectiveAuthResult> {
   const adminFingerprints = settings.adminEnabled ? await getEffectiveFingerprints() : settings.adminFingerprints;
   const result = authenticate(args, { ...settings, adminFingerprints });
-  return { ...result, fingerprint: getCertFingerprint(args.socket) };
+  const fingerprint = getCertFingerprint(args.socket);
+  if (!result.ok || result.method !== 'cert') return { ...result, fingerprint, principal: null };
+  const principal = await resolvePrincipal(fingerprint);
+  // Fail closed: a certificate accepted above must also resolve to a principal.
+  if (!principal) return { ok: false, reason: 'unauthorized', certPresented: true, fingerprint, principal: null };
+  return { ...result, fingerprint, principal };
 }
 
 // --- Titan token failure rate limiter (per real client address) ---------------------------

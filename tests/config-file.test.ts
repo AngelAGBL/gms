@@ -217,6 +217,7 @@ test('admin: section parses, defaults to {} and rejects bad values', () => {
     ['admin:\n  path: ""', /config\.yml: admin\.path: /],
     ['admin:\n  path: 5', /config\.yml: admin\.path: /],
     ['admin:\n  path: ' + JSON.stringify('a'.repeat(65)), /config\.yml: admin\.path: /],
+    ['admin:\n  code_edit: "no"', /config\.yml: admin\.code_edit: must be true or false/],
     ['admin:\n  enabled: "no"', /config\.yml: admin\.enabled: must be true or false/],
     ['admin:\n  mongodb: "yes"', /config\.yml: admin\.mongodb: must be true or false/],
   ];
@@ -224,10 +225,14 @@ test('admin: section parses, defaults to {} and rejects bad values', () => {
 });
 
 test('mergeAdminSettings: env > file > default', () => {
-  assert.deepEqual(mergeAdminSettings({}, undefined), { path: 'admin', enabled: true });
-  assert.deepEqual(mergeAdminSettings({}, { path: 'p1', enabled: false }), { path: 'p1', enabled: false });
-  assert.deepEqual(mergeAdminSettings({ ADMIN_PATH: 'p2', ADMIN_ENABLED: 'true' }, { path: 'p1', enabled: false }), { path: 'p2', enabled: true });
+  assert.deepEqual(mergeAdminSettings({}, undefined), { path: 'admin', enabled: true, codeEdit: true });
+  assert.deepEqual(mergeAdminSettings({}, { path: 'p1', enabled: false }), { path: 'p1', enabled: false, codeEdit: true });
+  assert.deepEqual(mergeAdminSettings({ ADMIN_PATH: 'p2', ADMIN_ENABLED: 'true' }, { path: 'p1', enabled: false }), { path: 'p2', enabled: true, codeEdit: true });
   assert.equal(mergeAdminSettings({ ADMIN_ENABLED: 'false' }, { enabled: true }).enabled, false);
+  assert.equal(mergeAdminSettings({}, { code_edit: false }).codeEdit, false);
+  assert.equal(mergeAdminSettings({ ADMIN_CODE_EDIT: 'true' }, { code_edit: false }).codeEdit, true);
+  assert.equal(mergeAdminSettings({ ADMIN_CODE_EDIT: 'false' }, {}).codeEdit, false);
+  for (const v of ['', '1', 'yes', 'TRUE']) assert.throws(() => mergeAdminSettings({ ADMIN_CODE_EDIT: v }, {}), /ADMIN_CODE_EDIT must be true or false/, v);
   assert.throws(() => mergeAdminSettings({ ADMIN_PATH: '' }, { path: 'p1' }), /ADMIN_PATH/);
   for (const v of ['', 'yes', '1', 'TRUE']) {
     assert.throws(() => mergeAdminSettings({ ADMIN_ENABLED: v }, {}), /ADMIN_ENABLED must be true or false/, v);

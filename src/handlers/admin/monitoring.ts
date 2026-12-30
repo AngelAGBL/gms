@@ -12,6 +12,7 @@ import { barRows, sparkline } from '../../utils/charts.ts';
 import { BackupError, backupName, isBackupBusy, startBackup, walkSite } from '../../services/backup.ts';
 import { PUBLIC_ROOT } from '../../utils/safe-path.ts';
 import { countComments } from '../../services/comments.ts';
+import { ROLES, type RoleName } from '../../services/roles.ts';
 import { decodeInput, L, fenceSafe, send, page, type Ctx, formatSize, sec, navLinks, head, flashLines } from './ui.ts';
 import { isMaintenance } from '../../runtime/maintenance.ts';
 
@@ -231,6 +232,10 @@ export function helpPage(c: Ctx) {
     '```',
     '',
     t('help_auth'),
+    ...sec('help_roles_title'),
+    t('help_roles'),
+    '',
+    ...(Object.keys(ROLES) as RoleName[]).map((r) => `* ${r}: ${ROLES[r].join(', ')}`),
     '',
     t('help_status'),
     '',

@@ -2,13 +2,17 @@ import { ObjectId } from 'mongodb';
 import { config, normalizeFingerprint } from '../config/server.ts';
 import { database } from '../config/database.ts';
 import { sanitizeLabel } from '../utils/safe-path.ts';
-
+import logger from '../config/logger.ts';
+import { safeEqual } from './auth.ts';
+import {
+  DEFAULT_STORED_ROLE, NO_ROLE, canAssign, canManage, capsOf, isAssignableRole, type Principal,
+} from './roles.ts';
 export const MAX_STORED_ADMINS = 50;
 export const MAX_LABEL_LENGTH = 40;
 export const MAX_REJECTED = 20;
 const DB_TIMEOUT_MS = 1500;
 
-export type AdminErrorCode = 'INVALID_FP' | 'INVALID_LABEL' | 'DUPLICATE' | 'LIMIT' | 'DB' | 'NOT_FOUND' | 'NO_MATCH';
+export type AdminErrorCode = 'INVALID_FP' | 'INVALID_LABEL' | 'DUPLICATE' | 'LIMIT' | 'DB' | 'NOT_FOUND' | 'NO_MATCH' | 'INVALID_ROLE' | 'FORBIDDEN_ROLE' | 'SELF';
 
 export class AdminError extends Error {
   code: AdminErrorCode;
@@ -25,6 +29,8 @@ export interface AdminEntry {
   /** 64 uppercase hex chars. Admin-only pages may show it; logs never do. */
   fingerprint: string;
   root: boolean;
+  /** Effective role: `root` for env admins, the stored role (default `admin`), or `none` when the stored value is invalid. */
+  role: string;
   createdAt: Date | null;
   createdBy: string;
 }
@@ -35,21 +41,23 @@ export interface StoredAdmin {
   fingerprint: string;
   createdAt: Date;
   createdBy: string;
+  /** Raw stored value; undefined for entries created before roles existed. */
+  role?: string;
 }
-
 /** Storage seam (MongoDB by default, replaceable in unit tests). */
 export interface AdminStore {
   list(): Promise<StoredAdmin[]>;
   /** Throws AdminError('DUPLICATE') when the fingerprint already exists. */
   insert(doc: Omit<StoredAdmin, 'id'>): Promise<StoredAdmin>;
   remove(id: string): Promise<boolean>;
+  setRole(id: string, role: string): Promise<boolean>;
 }
 
 const mongoStore: AdminStore = {
   async list() {
     if (!database.isConnected()) return []; // MongoDB disabled: only ADMIN_CERT_FINGERPRINTS admins exist
     const docs = await database.getAdminsCollection().find().sort({ createdAt: 1 }).limit(MAX_STORED_ADMINS + 10).toArray();
-    return docs.map((d) => ({ id: String(d._id), label: d.label, fingerprint: d.fingerprint, createdAt: d.createdAt, createdBy: d.createdBy }));
+    return docs.map((d) => ({ id: String(d._id), label: d.label, fingerprint: d.fingerprint, createdAt: d.createdAt, createdBy: d.createdBy, role: d.role }));
   },
   async insert(doc) {
     try {
@@ -64,6 +72,11 @@ const mongoStore: AdminStore = {
     if (!ObjectId.isValid(id)) return false;
     const r = await database.getAdminsCollection().deleteOne({ _id: new ObjectId(id) });
     return r.deletedCount === 1;
+  },
+  async setRole(id, role) {
+    if (!ObjectId.isValid(id)) return false;
+    const r = await database.getAdminsCollection().updateOne({ _id: new ObjectId(id) }, { $set: { role } });
+    return r.matchedCount === 1;
   },
 };
 
@@ -107,11 +120,16 @@ export function isValidLabel(label: string): boolean {
 
 const envEntries = (): AdminEntry[] =>
   config.adminFingerprints.map((fingerprint) => ({
-    id: null, label: 'root (env)', fingerprint, root: true, createdAt: null, createdBy: 'root',
+    id: null, label: 'root (env)', fingerprint, root: true, role: 'root', createdAt: null, createdBy: 'root',
   }));
-
+/** Stored role resolved at read time: missing means the default role; `root` or unknown values get no capabilities. */
+export function effectiveStoredRole(raw: string | undefined): string {
+  if (raw === undefined) return DEFAULT_STORED_ROLE;
+  return isAssignableRole(raw) ? raw : NO_ROLE;
+}
 const toEntry = (a: StoredAdmin): AdminEntry => ({
-  id: a.id, label: a.label, fingerprint: a.fingerprint, root: false, createdAt: a.createdAt, createdBy: a.createdBy,
+  id: a.id, label: a.label, fingerprint: a.fingerprint, root: false, role: effectiveStoredRole(a.role),
+  createdAt: a.createdAt, createdBy: a.createdBy,
 });
 
 // --- Cache of stored admins (fail closed) --------------------------------------------
@@ -163,27 +181,75 @@ export async function listAdmins(): Promise<AdminEntry[]> {
   return [...envEntries(), ...stored.map(toEntry)];
 }
 
-export async function addAdmin(rawFingerprint: string, rawLabel: string, createdBy: string): Promise<AdminEntry> {
+/**
+ * Stores a new admin. The assignment rules live here so no caller can bypass them: `actor` must
+ * hold users.manage and may only hand out roles {@link canAssign} allows (never `root`).
+ */
+export async function addAdmin(rawFingerprint: string, rawLabel: string, rawRole: string, createdBy: string, actor: Principal): Promise<AdminEntry> {
   if (!config.adminPanelEnabled) throw new AdminError('NOT_FOUND');
   const fingerprint = normalizeFingerprint(rawFingerprint);
   if (!fingerprint) throw new AdminError('INVALID_FP');
   const label = sanitizeLabel(rawLabel) || 'admin';
   if (!isValidLabel(label)) throw new AdminError('INVALID_LABEL');
+  if (!isAssignableRole(rawRole)) throw new AdminError('INVALID_ROLE');
+  if (!canAssign(actor, rawRole)) throw new AdminError('FORBIDDEN_ROLE');
   if (config.adminFingerprints.includes(fingerprint)) throw new AdminError('DUPLICATE');
   const stored = await db(() => store.list());
   if (stored.some((s) => s.fingerprint === fingerprint)) throw new AdminError('DUPLICATE');
   if (stored.length >= MAX_STORED_ADMINS) throw new AdminError('LIMIT');
-  const created = await db(() => store.insert({ label, fingerprint, createdAt: new Date(), createdBy }));
+  const created = await db(() => store.insert({ label, fingerprint, createdAt: new Date(), createdBy, role: rawRole }));
   cache = { at: Date.now(), stored: [...stored, created] };
   return toEntry(created);
 }
-
-export async function removeAdmin(id: string): Promise<void> {
+async function findStored(id: string): Promise<StoredAdmin> {
+  const stored = await db(() => store.list());
+  const target = stored.find((s) => s.id === id);
+  if (!target) throw new AdminError('NOT_FOUND');
+  return target;
+}
+const isSelf = (target: StoredAdmin, actor: Principal) => safeEqual(target.fingerprint, actor.fingerprint);
+export async function removeAdmin(id: string, actor: Principal): Promise<void> {
+  const target = await findStored(id);
+  if (isSelf(target, actor)) throw new AdminError('SELF');
+  if (!canManage(actor, effectiveStoredRole(target.role))) throw new AdminError('FORBIDDEN_ROLE');
   const ok = await db(() => store.remove(id));
   if (!ok) throw new AdminError('NOT_FOUND');
   if (cache) cache = { at: cache.at, stored: cache.stored.filter((s) => s.id !== id) };
 }
-
+/** Changes the role of a stored admin: not your own, only roles you may manage and assign. */
+export async function changeRole(id: string, rawRole: string, actor: Principal): Promise<AdminEntry> {
+  if (!isAssignableRole(rawRole)) throw new AdminError('INVALID_ROLE');
+  const target = await findStored(id);
+  if (isSelf(target, actor)) throw new AdminError('SELF');
+  if (!canManage(actor, effectiveStoredRole(target.role)) || !canAssign(actor, rawRole)) throw new AdminError('FORBIDDEN_ROLE');
+  const ok = await db(() => store.setRole(id, rawRole));
+  if (!ok) throw new AdminError('NOT_FOUND');
+  const updated: StoredAdmin = { ...target, role: rawRole };
+  if (cache) cache = { at: cache.at, stored: cache.stored.map((s) => (s.id === id ? updated : s)) };
+  return toEntry(updated);
+}
+const warnedInvalid = new Set<string>();
+/**
+ * Who is behind `fingerprint`. Env fingerprints are compared first, each in constant time with
+ * no early exit, and give `root`. A stored admin gets its stored role. Only the certificate
+ * feeds this: nothing from the request body, query or Titan parameters.
+ */
+export async function resolvePrincipal(fingerprint: string | null): Promise<Principal | null> {
+  if (!fingerprint) return null;
+  let rootMatch = false;
+  for (const allowed of config.adminFingerprints) if (safeEqual(fingerprint, allowed)) rootMatch = true;
+  if (rootMatch) return { fingerprint, label: 'root', role: 'root', root: true, caps: capsOf('root') };
+  if (!config.adminPanelEnabled) return null;
+  let found: StoredAdmin | null = null;
+  for (const s of await storedCached()) if (safeEqual(fingerprint, s.fingerprint)) found = s;
+  if (!found) return null;
+  const role = effectiveStoredRole(found.role);
+  if (role === NO_ROLE && !warnedInvalid.has(found.id)) {
+    warnedInvalid.add(found.id);
+    logger.warn(`Stored admin "${sanitizeLabel(found.label)}" has an invalid role; it has no capabilities`);
+  }
+  return { fingerprint, label: found.label, role, root: false, caps: capsOf(role) };
+}
 // --- Rejected fingerprints (memory only, bounded, never auto-approved) ---------------
 /** Hex characters of a rejected fingerprint shown and required to approve it (16 = 64 bits). */
 export const APPROVE_PREFIX_LEN = 16;
@@ -217,12 +283,12 @@ export function listRejected(): RejectedView[] {
 }
 
 /** Stores the rejected fingerprint whose full {@link APPROVE_PREFIX_LEN}-hex prefix matches exactly one ring entry. */
-export async function approveRejected(prefix: string, label: string, createdBy: string): Promise<AdminEntry> {
+export async function approveRejected(prefix: string, label: string, role: string, createdBy: string, actor: Principal): Promise<AdminEntry> {
   const p = prefix.toUpperCase();
   if (!new RegExp(`^[0-9A-F]{${APPROVE_PREFIX_LEN}}$`).test(p)) throw new AdminError('NO_MATCH');
   const matches = [...rejected.keys()].filter((fp) => fp.startsWith(p));
   if (matches.length !== 1) throw new AdminError('NO_MATCH');
-  const entry = await addAdmin(matches[0], label, createdBy);
+  const entry = await addAdmin(matches[0], label, role, createdBy, actor);
   rejected.delete(matches[0]);
   return entry;
 }

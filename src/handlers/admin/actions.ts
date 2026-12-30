@@ -2,7 +2,8 @@ import { StatusCode } from '../../constants.ts';
 import { t } from '../../utils/i18n.ts';
 import { isShadowedPath } from '../../utils/safe-path.ts';
 import { FileError, appendLine, createFile, makeDir, moveEntry, removeEntry, statEntry, writeAtomic } from '../../services/files.ts';
-import { addAdmin, approveRejected, APPROVE_PREFIX_LEN, listAdmins, removeAdmin } from '../../services/admins.ts';
+import { addAdmin, approveRejected, APPROVE_PREFIX_LEN, changeRole, listAdmins, removeAdmin } from '../../services/admins.ts';
+import { can, canManage, type Capability } from '../../services/roles.ts';
 import { safeEqual } from '../../services/auth.ts';
 import { setMaintenance } from '../../runtime/maintenance.ts';
 import { deleteCommentById } from '../../services/comments.ts';
@@ -10,7 +11,25 @@ import { InputError, decodeParts, decodeInput, parentOf, baseName, join, enc, L,
 
 const APPEND_MAX_EXISTING = 8 * 1024 * 1024;
 
+/** Capability each `do/<action>` needs. Unknown actions answer 404 before any capability check. */
+const ACTION_CAP: Readonly<Record<string, Capability>> = {
+  write: 'files.write',
+  append: 'files.write',
+  mkfile: 'files.write',
+  mkdir: 'files.write',
+  mv: 'files.delete',
+  rm: 'files.delete',
+  maintenance: 'maintenance.toggle',
+  uadd: 'users.manage',
+  udel: 'users.manage',
+  uapprove: 'users.manage',
+  urole: 'users.manage',
+  cdel: 'comments.moderate',
+};
+
 export async function doAction(c: Ctx, action: string | undefined, pathParts: string[], rawInput: string): Promise<void> {
+  if (action === undefined || !Object.hasOwn(ACTION_CAP, action)) return send(c.socket, StatusCode.NOT_FOUND, 'Not Found');
+  if (!can(c.principal, ACTION_CAP[action])) return send(c.socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, t('err_no_permission'));
   const rel = action === 'cdel' ? '' : decodeParts(pathParts);
   const ask = (key: string, ...args: Array<string | number>) =>
     send(c.socket, StatusCode.INPUT, L(t(key, ...args)));
@@ -84,9 +103,9 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
     }
     case 'uadd': {
       if (!has) return ask('p_uadd');
-      const [fp = '', ...words] = value().trim().split(/\s+/);
-      const entry = await addAdmin(fp, words.join(' '), await actorLabel(c));
-      recordAdminAudit(c, 'admin-add', entry.label);
+      const [fp = '', role = '', ...words] = value().trim().split(/\s+/);
+      const entry = await addAdmin(fp, words.join(' '), role, await actorLabel(c), c.principal);
+      recordAdminAudit(c, 'admin-add', `${entry.label} ${entry.role}`);
       return redirect(`${c.base}/users${done('uadd')}`);
     }
     case 'udel': {
@@ -97,20 +116,35 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
       if (c.fingerprint && safeEqual(entry.fingerprint, c.fingerprint)) {
         return send(c.socket, StatusCode.BAD_REQUEST, t('err_admin_self'));
       }
+      if (!canManage(c.principal, entry.role)) return send(c.socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, t('err_no_permission'));
       if (!has) return ask('p_udel', entry.label);
       if (value() !== entry.label) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
-      await removeAdmin(id);
+      await removeAdmin(id, c.principal);
       recordAdminAudit(c, 'admin-remove', entry.label);
       return redirect(`${c.base}/users${done('udel')}`);
+    }
+    case 'urole': {
+      const id = pathParts[0] ?? '';
+      if (!/^[0-9a-f]{24}$/i.test(id)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
+      const entry = (await listAdmins()).find((a) => a.id === id);
+      if (!entry) return send(c.socket, StatusCode.NOT_FOUND, t('err_notfound'));
+      if (c.fingerprint && safeEqual(entry.fingerprint, c.fingerprint)) {
+        return send(c.socket, StatusCode.BAD_REQUEST, t('err_admin_self_role'));
+      }
+      if (!canManage(c.principal, entry.role)) return send(c.socket, StatusCode.CERTIFICATE_NOT_AUTHORISED, t('err_no_permission'));
+      if (!has) return ask('p_urole', entry.label);
+      const updated = await changeRole(id, value().trim(), c.principal);
+      recordAdminAudit(c, 'admin-role', `${updated.label} ${updated.role}`);
+      return redirect(`${c.base}/users${done('urole')}`);
     }
     case 'uapprove': {
       const prefix = (pathParts[0] ?? '').toUpperCase();
       if (!new RegExp(`^[0-9A-F]{${APPROVE_PREFIX_LEN}}$`).test(prefix)) return send(c.socket, StatusCode.BAD_REQUEST, t('err_bad'));
       if (!has) return ask('p_uapprove', prefix);
-      const [typed = '', ...words] = value().trim().split(/\s+/);
+      const [typed = '', role = '', ...words] = value().trim().split(/\s+/);
       if (typed.toUpperCase() !== prefix) return send(c.socket, StatusCode.BAD_REQUEST, t('confirm_mismatch'));
-      const entry = await approveRejected(prefix, words.join(' '), await actorLabel(c));
-      recordAdminAudit(c, 'admin-approve', entry.label);
+      const entry = await approveRejected(prefix, words.join(' '), role, await actorLabel(c), c.principal);
+      recordAdminAudit(c, 'admin-approve', `${entry.label} ${entry.role}`);
       return redirect(`${c.base}/users${done('uapprove')}`);
     }
     case 'cdel': {

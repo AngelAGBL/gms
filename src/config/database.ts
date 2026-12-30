@@ -21,6 +21,8 @@ export interface AdminDoc {
   createdAt: Date;
   /** Label of the admin that created the entry, or `root` for env admins. */
   createdBy: string;
+  /** Role name. Absent on entries created before roles existed (read as the default role). */
+  role?: string;
 }
 
 /** One persisted log line (already redacted at ingest). `level` is the pino number. */

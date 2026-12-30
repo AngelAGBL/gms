@@ -2,8 +2,8 @@ import type tls from 'tls';
 import { config } from '../config/server.ts';
 import { StatusCode } from '../constants.ts';
 import { t } from '../utils/i18n.ts';
-import { safeEqual } from '../services/auth.ts';
-import { getEffectiveFingerprints } from '../services/admins.ts';
+import { resolvePrincipal } from '../services/admins.ts';
+import { can, type Principal } from '../services/roles.ts';
 import {
   HISTORY_LEVELS,
   queryHistory,
@@ -25,7 +25,6 @@ const BACKLOG = 50;
 const FLUSH_MS = 250;
 const MAX_BUFFER_LINES = 200;
 const MAX_WRITABLE = 64 * 1024;
-const REAUTH_MS = 30_000;
 
 /** What the handler needs from admin.ts (kept as an object to avoid an import cycle). */
 export interface LogsCtx {
@@ -34,6 +33,7 @@ export interface LogsCtx {
   address: string;
   /** Fingerprint of the authenticated certificate. */
   fingerprint: string | null;
+  principal: Principal;
   send(status: number, meta: string): void;
   page(lines: string[]): void;
   head(title: string): string[];
@@ -192,16 +192,13 @@ async function live(c: LogsCtx): Promise<void> {
         void stillAuthorized(c.fingerprint).then((ok) => {
           if (!ok) stop();
         });
-      }, REAUTH_MS)
+      }, config.logsReauthMs)
     );
   });
 }
 
+/** Re-resolves the principal from the certificate: a revoked admin or a role without logs.view stops the stream. */
 async function stillAuthorized(fingerprint: string | null): Promise<boolean> {
   if (!fingerprint || !config.adminPanelEnabled) return false;
-  let ok = false;
-  for (const fp of await getEffectiveFingerprints()) {
-    if (safeEqual(fp, fingerprint)) ok = true;
-  }
-  return ok;
+  return can(await resolvePrincipal(fingerprint), 'logs.view');
 }

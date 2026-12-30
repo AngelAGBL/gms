@@ -17,6 +17,7 @@ server:
 #   path: my-secret-panel             # same as ADMIN_PATH (A-Z a-z 0-9 _ -, up to 64); default admin
 #   enabled: false                    # same as ADMIN_ENABLED; false removes the panel entirely
 #   mongodb: true                     # enable MongoDB (comments, stored admins, persisted logs/stats); MONGO_ENABLED wins
+#   code_edit: true                   # same as ADMIN_CODE_EDIT; false stops everyone (root included) from writing route/code files
 # host accepts a served domain, `*.example.org` (exactly one extra label) or `*` (any host). The last two
 # only apply to hosts NOT in DOMAINS (wildcard before catch-all); the admin panel never answers there.
 # Routes are checked in order; the first one that matches the host and path prefix wins.

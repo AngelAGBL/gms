@@ -2,6 +2,7 @@ import { StatusCode } from '../../constants.ts';
 import { getMimeType } from '../../utils/mime.ts';
 import { t } from '../../utils/i18n.ts';
 import { isShadowedPath } from '../../utils/safe-path.ts';
+import { can } from '../../services/roles.ts';
 import { FileError, listDir, openDownload, readFileLimited, statEntry } from '../../services/files.ts';
 import { parentOf, join, enc, L, fenceSafe, isText, send, page, type Ctx, flashLines, formatSize, icon, breadcrumbs, sec, navLinks, head } from './ui.ts';
 
@@ -19,7 +20,7 @@ export async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> 
       ...(isShadowedPath(rel) ? [`⚠ ${t('shadow_warn')}`, ''] : []),
       ...breadcrumbs(c, parentOf(rel)),
       ...sec('sec_actions'),
-      ...(isShadowedPath(rel) ? [] : [`=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`]),
+      ...(isShadowedPath(rel) || !can(c.principal, 'files.write') ? [] : [`=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`]),
       ...navLinks(c),
     ]);
   }
@@ -40,9 +41,11 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
     `* ${t('modified', mtime.toISOString())}`,
     `* ${t('counts', dirs, entries.length - dirs)}`,
     ...sec('sec_actions'),
-    `=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`,
-    `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`,
-    ...(dir === '' ? [`=> ${c.base}/backup 💾 ${t('backup')}`, `=> ${c.base}/import 📥 ${t('import')}`] : []),
+    ...(can(c.principal, 'files.write')
+      ? [`=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`, `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`]
+      : []),
+    ...(dir === '' && can(c.principal, 'backup.create') ? [`=> ${c.base}/backup 💾 ${t('backup')}`] : []),
+    ...(dir === '' && can(c.principal, 'import.apply') ? [`=> ${c.base}/import 📥 ${t('import')}`] : []),
     ...sec('sec_contents'),
     '',
   ];
@@ -81,10 +84,12 @@ async function filePage(c: Ctx, rel: string, st: { size: number; mtime: Date }, 
   }
   lines.push(...sec('sec_actions'));
   lines.push(
-    `=> ${c.base}/do/write/${p} ✏ ${t('replace')}`,
-    `=> ${c.base}/do/append/${p} ➕ ${t('append')}`,
-    `=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`,
-    `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`,
+    ...(can(c.principal, 'files.write')
+      ? [`=> ${c.base}/do/write/${p} ✏ ${t('replace')}`, `=> ${c.base}/do/append/${p} ➕ ${t('append')}`]
+      : []),
+    ...(can(c.principal, 'files.delete')
+      ? [`=> ${c.base}/do/mv/${p} ↪ ${t('rename')}`, `=> ${c.base}/do/rm/${p} 🗑 ${t('delete')}`]
+      : []),
     `=> ${c.base}/view/${p} 👁 ${t('view_raw')}`,
     ...(isShadowedPath(rel) ? [] : [`=> /${p} 🌐 ${t('open_site')}`]),
     '',

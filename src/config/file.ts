@@ -31,6 +31,8 @@ export interface FileAdmin {
   enabled?: boolean;
   /** Enables MongoDB (comments, stored admins, persisted logs/stats); env MONGO_ENABLED wins. */
   mongodb?: boolean;
+  /** Root may write route and code files; env ADMIN_CODE_EDIT wins (default true). */
+  code_edit?: boolean;
 }
 /** One entry of `routes:` after structural validation (defaults applied). */
 export interface FileRoute {
@@ -109,7 +111,7 @@ function isValidSource(entry: string): boolean {
 }
 function parseAdmin(v: unknown, src: string): FileAdmin {
   const o = asObject(v, src, 'admin');
-  checkKeys(o, ['path', 'enabled', 'mongodb'], src, 'admin');
+  checkKeys(o, ['path', 'enabled', 'mongodb', 'code_edit'], src, 'admin');
   const out: FileAdmin = {};
   if (o.path !== undefined) {
     const p = typeof o.path === 'string' ? o.path.trim() : '';
@@ -125,6 +127,10 @@ function parseAdmin(v: unknown, src: string): FileAdmin {
   if (o.mongodb !== undefined) {
     if (typeof o.mongodb !== 'boolean') throw fail(src, 'admin.mongodb', 'must be true or false');
     out.mongodb = o.mongodb;
+  }
+  if (o.code_edit !== undefined) {
+    if (typeof o.code_edit !== 'boolean') throw fail(src, 'admin.code_edit', 'must be true or false');
+    out.code_edit = o.code_edit;
   }
   return out;
 }

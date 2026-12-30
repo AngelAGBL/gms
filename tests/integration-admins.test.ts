@@ -47,7 +47,7 @@ for (const mode of ['normal', 'proxy'] as const) {
     const { G, T } = makeClient(mode, () => srv);
     const down = makeClient(mode, () => dsrv);
     const as = (c: Cert, p: string, input = '') => G(`/admin${p}${input ? '?' + input : ''}`, cert(c));
-    const add = (by: Cert, c: Cert, label: string) => as(by, '/do/uadd', enc(`${c.fp} ${label}`));
+    const add = (by: Cert, c: Cert, label: string, role = 'viewer') => as(by, '/do/uadd', enc(`${c.fp} ${role} ${label}`));
     const read = (p: string) => fs.readFileSync(path.join(srv.pub, p)).toString();
     const idOf = async (label: string) => {
       const body = (await as(rootCert, '/users')).body.toString();
@@ -90,10 +90,10 @@ for (const mode of ['normal', 'proxy'] as const) {
 
     test('adding: prompt, invalid, duplicate and env duplicate', async () => {
       assert.equal((await as(rootCert, '/do/uadd')).status, 10);
-      assert.equal((await as(rootCert, '/do/uadd', enc('nothex alice'))).status, 59);
-      assert.equal((await as(rootCert, '/do/uadd', enc(`${aliceCert.fp} ${'x'.repeat(41)}`))).status, 59);
+      assert.equal((await as(rootCert, '/do/uadd', enc('nothex viewer alice'))).status, 59);
+      assert.equal((await as(rootCert, '/do/uadd', enc(`${aliceCert.fp} viewer ${'x'.repeat(41)}`))).status, 59);
       assert.equal((await add(rootCert, rootCert, 'dup')).status, 59);
-      const ok = await add(rootCert, aliceCert, 'alice');
+      const ok = await add(rootCert, aliceCert, 'alice', 'admin');
       assert.equal(ok.header, '30 /admin/users?done-uadd');
       assert.equal((await add(rootCert, aliceCert, 'again')).status, 59);
       const body = (await as(rootCert, '/users', 'done-uadd')).body.toString();
@@ -149,17 +149,17 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.match(body, new RegExp(`/admin/do/uapprove/${carol}`));
       assert.equal((await as(carolCert, '/')).status, 61); // never auto-approved
       assert.equal((await as(rootCert, `/do/uapprove/${carol}`)).status, 10);
-      assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${viewer} carol`))).status, 59);
-      assert.equal((await as(rootCert, '/do/uapprove/DEADBEEF', enc('DEADBEEF x'))).status, 59);
+      assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${viewer} viewer carol`))).status, 59);
+      assert.equal((await as(rootCert, '/do/uapprove/DEADBEEF', enc('DEADBEEF viewer x'))).status, 59);
       assert.equal((await as(rootCert, `/do/uapprove/${carol.slice(0, 8)}`)).status, 59); // short prefix refused
-      assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${carol} carol`))).header, '30 /admin/users?done-uapprove');
+      assert.equal((await as(rootCert, `/do/uapprove/${carol}`, enc(`${carol} viewer carol`))).header, '30 /admin/users?done-uapprove');
       assert.equal((await as(carolCert, '/')).status, 20);
       assert.ok(!(await as(rootCert, '/users')).body.toString().includes(`/uapprove/${carol}`));
     });
 
     test('Mongo down: stored admins get 61, env admins work, writes answer 40', { timeout: 60_000 }, async () => {
       const D = (c: Cert, p: string, input = '') => down.G(`/admin${p}${input ? '?' + input : ''}`, cert(c), dsrv);
-      assert.equal((await D(dRoot, '/do/uadd', enc(`${dStored.fp} stored`))).status, 30);
+      assert.equal((await D(dRoot, '/do/uadd', enc(`${dStored.fp} viewer stored`))).status, 30);
       assert.equal((await D(dStored, '/')).status, 20);
       assert.equal((await down.T('/d1.gmi', 'x', cert(dStored))).status, 30);
       await fwd.close();
@@ -170,7 +170,7 @@ for (const mode of ['normal', 'proxy'] as const) {
       assert.equal(fs.existsSync(path.join(dsrv.pub, 'd2.gmi')), false);
       assert.equal((await D(dRoot, '/')).status, 20);
       assert.equal((await down.T('/d3.gmi', 'x', cert(dRoot))).status, 30);
-      assert.equal((await D(dRoot, '/do/uadd', enc(`${rootCert.fp} nope`))).status, 40);
+      assert.equal((await D(dRoot, '/do/uadd', enc(`${rootCert.fp} viewer nope`))).status, 40);
       const users = await D(dRoot, '/users');
       assert.equal(users.status, 20);
       assert.match(users.body.toString(), /Database unavailable/);

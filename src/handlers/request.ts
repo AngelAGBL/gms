@@ -19,7 +19,7 @@ import type { GeminiSocket } from '../types.ts';
  */
 export function redactAdminPath(pathname: string, adminPath: string = config.adminPath): string {
   const escaped = adminPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return pathname.replace(new RegExp(`^(${escaped}/do/(?:udel|uapprove|cdel))/[^/]*`), '$1/[redacted]');
+  return pathname.replace(new RegExp(`^(${escaped}/do/(?:udel|uapprove|urole|cdel))/[^/]*`), '$1/[redacted]');
 }
 /**
  * Handles an incoming Gemini protocol request: validates the URL, enforces
