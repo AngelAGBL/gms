@@ -638,7 +638,7 @@ podman unshare chown -R 1000:1000 /tmp/gms-public   # the image runs as uid 1000
 podman build -t gms .
 podman network create gms-demo
 podman run -d --name gms-demo-mongo --network gms-demo --network-alias mongo -v gms-demo-mongo:/data/db docker.io/library/mongo
-podman run -d --name gms-demo --network gms-demo -p 1965:1965 -e DOMAINS=localhost \
+podman run -d --name gms-demo --network gms-demo -p 1965:1965 -e DOMAINS=localhost -e MONGO_HOST=mongo:27017 \
   -e ADMIN_TOKEN -e ADMIN_CERT_FINGERPRINTS -v /tmp/gms-public:/app/public:z -v ./certs:/etc/gms/certs:z gms
 echo "$ADMIN_TOKEN"                          # use it as token= in Titan; /admin needs --cert client.crt --key client.key
 # Stop and clean up
@@ -646,6 +646,8 @@ podman rm -f gms-demo gms-demo-mongo && podman network rm gms-demo && podman vol
 ```
 
 Rootless podman: `./certs` must be writable by uid 1000 (`podman unshare chown 1000:1000 certs` as above, or add `--userns=keep-id:uid=1000,gid=1000` to `podman run`). The server generates the certificate on first start and reuses it afterwards; a key you provide must be readable by uid 1000. The import needs no extra volume: its work directory (`.tmp-titan-import`) lives inside the mounted `public/`.
+
+`MONGO_HOST` turns MongoDB on (it stays off unless `MONGO_URL`, `MONGO_HOST` or `MONGO_ENABLED=true` is set); without it only the root fingerprints exist and stored admins with roles cannot be added.
 
 Add `-e PROXY=true` (on another port) to test PROXY mode with `--proxy v1|v2` in `scripts/titan-client.ts`.
 
