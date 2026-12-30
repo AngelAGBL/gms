@@ -102,5 +102,6 @@ test('isCodeName and allowCode never lift tmp names or the admin root', async ()
   assert.equal(await c('.tmp-titan-x'), 'FORBIDDEN');
   assert.equal(await c('dir/.tmp-titan-x'), 'FORBIDDEN');
   assert.equal(await c('admin/+x.ts'), 'FORBIDDEN');
-  assert.equal(await c('ADMIN/x.ts'), 'FORBIDDEN');
+  assert.equal(await c('ADMIN/+x.ts'), 'FORBIDDEN');
+  assert.equal(await c('ADMIN/x.ts'), 'ok');
 });

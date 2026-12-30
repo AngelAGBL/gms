@@ -45,7 +45,8 @@ for (const mode of ['normal', 'proxy'] as const) {
       thirdCert = makeCert(tmpRoot, 'third');
       const common: Record<string, string> = mode === 'proxy' ? { PROXY: 'true' } : {};
       srv = await startServer(
-        { ...common, ADMIN_TOKEN: TOKEN, ADMIN_CERT_FINGERPRINTS: adminCert.fp, TITAN_MAX_SIZE: '1024', TITAN_TIMEOUT_MS: '1500' },
+        // ADMIN_CODE_EDIT=false: these tests pin the content confinement (reserved names refused even for root); root code editing is in integration-code.test.ts.
+        { ...common, ADMIN_TOKEN: TOKEN, ADMIN_CERT_FINGERPRINTS: adminCert.fp, TITAN_MAX_SIZE: '1024', TITAN_TIMEOUT_MS: '1500', ADMIN_CODE_EDIT: 'false' },
         tmpRoot, 'main', serverCert
       );
       off = await startServer({ ...common }, tmpRoot, 'off', serverCert);
