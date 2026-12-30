@@ -97,10 +97,49 @@ for (const mode of ['normal', 'proxy'] as const) {
         assert.ok(!exists(name));
       });
     }
-    test('mkfile of a code name is refused even for root', async () => {
-      const r = await as(root, '/do/mkfile/', enc('+m.ts'));
-      assert.equal(r.status, 50, r.header);
+    test('mkfile of a code name leads root to the confirmed write flow', async () => {
+      let r = await as(root, '/do/mkfile/', enc('+m.ts'));
+      assert.equal(r.status, 30, r.header);
+      assert.match(r.header, /\/do\/write\/%2Bm\.ts/);
       assert.ok(!exists('+m.ts'));
+      r = await as(root, '/do/write/%2Bm.ts');
+      assert.equal(r.status, 10, r.header);
+      assert.match(r.header, /CODE FILE/);
+      assert.equal((await as(root, '/do/write/%2Bm.ts', typed('wrong', BODY))).status, 59);
+      assert.ok(!exists('+m.ts'));
+      assert.equal((await as(root, '/do/write/%2Bm.ts', typed('+m.ts', BODY))).status, 30);
+      assert.equal(fs.readFileSync(path.join(srv.pub, '+m.ts'), 'utf-8'), BODY);
+      // Nested code name and a plain mkfile keep working.
+      assert.match((await as(root, '/do/mkfile/', enc('dm/+n.ts'))).header, /\/do\/write\/dm\/%2Bn\.ts/);
+      assert.equal((await as(root, '/do/mkfile/', enc('plain-mk.gmi'))).status, 30);
+      assert.ok(exists('plain-mk.gmi') && !exists('dm'));
+      // The listing offers the code-file link to root only.
+      assert.match((await as(root, '/files/')).body.toString(), /New code file \(root\)/);
+    });
+    test('mkfile of a code name by a stored admin: specific message, no creation links', async () => {
+      for (const role of ROLES) {
+        const r = await as(roleCert[role], '/do/mkfile/', enc('+mm.ts'));
+        if (role === 'admin' || role === 'editor') {
+          assert.equal(r.status, 50, `${role}: ${r.header}`);
+          assert.match(r.header, /root administrator/);
+          assert.doesNotMatch(r.header, /ADMIN_CODE_EDIT/);
+        } else {
+          assert.equal(r.status, 61, `${role}: ${r.header}`); // no files.write at all
+        }
+        assert.ok(!exists('+mm.ts'));
+      }
+      const page = (await as(roleCert.admin, '/files/')).body.toString();
+      assert.doesNotMatch(page, /code file|do\/write\/%2B/i);
+      const missing = (await as(roleCert.admin, '/files/%2Bnope.ts')).body.toString();
+      assert.doesNotMatch(missing, /do\/write/);
+      assert.doesNotMatch((await as(roleCert.admin, '/help')).body.toString(), /New code file/);
+    });
+    test('ADMIN_CODE_EDIT=false: mkfile of a code name says it is disabled, even for root', async () => {
+      const r = await as(root, '/do/mkfile/', enc('+m2.ts'), off);
+      assert.equal(r.status, 50, r.header);
+      assert.match(r.header, /disabled/);
+      assert.ok(!exists('+m2.ts', off));
+      assert.doesNotMatch((await as(root, '/files/', '', off)).body.toString(), /New code file/);
     });
     test('root writes code with Titan, plain and admin/view', async () => {
       for (const [p, rel] of [['/+t1.gmi.ts', '+t1.gmi.ts'], ['/admin/view/+t2.ts', '+t2.ts'], ['/admin/view/.styles.ts', '.styles.ts'], ['/sub/.matchers.ts', 'sub/.matchers.ts']] as const) {

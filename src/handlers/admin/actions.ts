@@ -44,10 +44,13 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
     if (isShadowedPath(target)) throw new FileError('FORBIDDEN');
   };
   const grant = codeGrantFor(c.principal);
-  /** Code names need a root grant: everyone else gets the usual 50 (as for any reserved name) and the attempt is audited (path only). */
+  /**
+   * Code names need a root grant: everyone else gets a 50 and the attempt is audited (path only).
+   * The text only says "root only" or "switch off" (the latter to root, who already knows the setting).
+   */
   const denyCode = (target: string) => {
     recordWrite(c, 'code-denied', target);
-    return send(c.socket, StatusCode.PERMANENT_FAILURE, t('err_forbidden'));
+    return send(c.socket, StatusCode.PERMANENT_FAILURE, t(c.principal?.root ? 'err_code_off' : 'err_code_root_only'));
   };
   /**
    * Splits `<base name>\n<rest>` typed for a code file; undefined when the first line is not
@@ -114,7 +117,11 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
       const name = value().replace(/^\/+/, '');
       const target = join(rel, name);
       noShadow(target);
-      if (action === 'mkfile' && hasCodeName(target)) throw new FileError('FORBIDDEN');
+      if (action === 'mkfile' && hasCodeName(target)) {
+        if (!grant) return denyCode(target);
+        // Root continues in the `write` flow, which asks for the typed confirmation; nothing is created here.
+        return redirect(`${c.base}/do/write/${enc(target)}`);
+      }
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);
       recordWrite(c, action, target);

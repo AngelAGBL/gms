@@ -13,6 +13,7 @@ const DICT: Record<string, [string, string]> = {
   parent: ['Directorio superior', 'Parent directory'],
   dir_title: ['Directorio: /{0}', 'Directory: /{0}'],
   new_file: ['Nuevo archivo', 'New file'],
+  new_code_file: ['Nuevo archivo de código (root)', 'New code file (root)'],
   new_dir: ['Nuevo directorio', 'New directory'],
   nav: ['Navegación', 'Navigation'],
   crumbs: ['Ruta:', 'Path:'],
@@ -117,6 +118,14 @@ const DICT: Record<string, [string, string]> = {
   ],
   too_big_edit: ['Archivo demasiado grande para editar aquí', 'File too large to edit here'],
   err_bad: ['Ruta o entrada inválida', 'Invalid path or input'],
+  err_code_root_only: [
+    'Los archivos de código sólo los puede crear o modificar un administrador root',
+    'Code files can only be created or changed by a root administrator',
+  ],
+  err_code_off: [
+    'La edición de código está desactivada (ADMIN_CODE_EDIT=false)',
+    'Code editing is disabled (ADMIN_CODE_EDIT=false)',
+  ],
   err_forbidden: ['Ruta no permitida', 'Path not allowed'],
   err_notfound: ['No encontrado', 'Not found'],
   err_exists: ['Ya existe, no se sobrescribe', 'Already exists, not overwritten'],
@@ -299,6 +308,10 @@ const DICT: Record<string, [string, string]> = {
   help_code: [
     'Archivos de código (+nombre, .styles.*, .matchers.*): solo los administradores root (ADMIN_CERT_FINGERPRINTS) pueden crearlos y editarlos, en el panel (la primera línea escrita es el nombre del archivo, luego \\n y el contenido) o por Titan con certificado. Se ejecutan con los privilegios del servidor. ADMIN_CODE_EDIT=false lo desactiva incluso para root.',
     'Code files (+name, .styles.*, .matchers.*): only root administrators (ADMIN_CERT_FINGERPRINTS) may create and edit them, in the panel (the first typed line is the file name, then \\n and the content) or over Titan with a certificate. They run with the server privileges. ADMIN_CODE_EDIT=false disables it even for root.',
+  ],
+  help_code_howto: [
+    'Crear +x.ts como root. Panel: en la carpeta elija "Nuevo archivo de código (root)", escriba el nombre (+x.ts) y en el aviso siguiente escriba el nombre, \\n y el contenido, por ejemplo: +x.ts\\nexport default () => "hi"; (una primera línea distinta responde 59 y no crea nada). Titan: envíe la ruta tal cual con certificado root, por ejemplo node scripts/titan-client.ts titan --path /+x.ts --file ./x.ts --cert client.crt --key client.key (no pide confirmación). Si recibe 50: 1) la página Mi sesión (whoami) debe decir root (su huella debe estar en ADMIN_CERT_FINGERPRINTS; un administrador guardado nunca es root y el token tampoco); 2) ADMIN_CODE_EDIT no debe ser false; 3) en el registro de auditoría (log) busque code-denied (solo ruta, sin huellas). Con ADMIN_CODE_EDIT=false el panel lo dice explícitamente; Titan siempre responde 50 Path not allowed.',
+    'Create +x.ts as root. Panel: in the folder choose "New code file (root)", type the name (+x.ts) and at the next prompt type the name, \\n and the content, for example: +x.ts\\nexport default () => "hi"; (any other first line answers 59 and creates nothing). Titan: send the path as is with a root certificate, for example node scripts/titan-client.ts titan --path /+x.ts --file ./x.ts --cert client.crt --key client.key (no confirmation is asked). On a 50: 1) the My session page (whoami) must say root (its fingerprint must be in ADMIN_CERT_FINGERPRINTS; a stored administrator is never root and neither is the token); 2) ADMIN_CODE_EDIT must not be false; 3) look for code-denied in the audit log (path only, no fingerprints). With ADMIN_CODE_EDIT=false the panel says so explicitly; Titan always answers 50 Path not allowed.',
   ],
   user_root: ['root (env): {0}', 'root (env): {0}'],
   user_row: ['{0}: {1} (rol {4}, creado {2} por {3})', '{0}: {1} (role {4}, created {2} by {3})'],

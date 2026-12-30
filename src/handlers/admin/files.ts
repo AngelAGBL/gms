@@ -10,6 +10,7 @@ const VIEW_LIMIT = 64 * 1024;
 
 const VIEW_RAW_LIMIT = 1024 * 1024;
 
+const hasCodeName = (rel: string) => rel.split('/').some(isCodeName);
 export async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> {
   const st = await statEntry(rel, codeGrantFor(c.principal));
   const p = enc(rel);
@@ -20,7 +21,9 @@ export async function filesPage(c: Ctx, rel: string, input = ''): Promise<void> 
       ...(isShadowedPath(rel) ? [`⚠ ${t('shadow_warn')}`, ''] : []),
       ...breadcrumbs(c, parentOf(rel)),
       ...sec('sec_actions'),
-      ...(isShadowedPath(rel) || !can(c.principal, 'files.write') ? [] : [`=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`]),
+      ...(isShadowedPath(rel) || !can(c.principal, 'files.write') || (hasCodeName(rel) && !codeGrantFor(c.principal))
+        ? []
+        : [`=> ${c.base}/do/write/${p} ➕ ${t('create_here')}`]),
       ...navLinks(c),
     ]);
   }
@@ -44,6 +47,7 @@ async function dirPage(c: Ctx, dir: string, mtime: Date, input: string): Promise
     ...(can(c.principal, 'files.write')
       ? [`=> ${c.base}/do/mkfile/${enc(dir)} ➕ ${t('new_file')}`, `=> ${c.base}/do/mkdir/${enc(dir)} 📁 ${t('new_dir')}`]
       : []),
+    ...(codeGrantFor(c.principal) ? [`=> ${c.base}/do/mkfile/${enc(dir)} ⚙ ${t('new_code_file')}`] : []),
     ...(dir === '' && can(c.principal, 'backup.create') ? [`=> ${c.base}/backup 💾 ${t('backup')}`] : []),
     ...(dir === '' && can(c.principal, 'import.apply') ? [`=> ${c.base}/import 📥 ${t('import')}`] : []),
     ...sec('sec_contents'),

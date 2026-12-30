@@ -239,6 +239,7 @@ export function helpPage(c: Ctx) {
     '',
     t('help_code'),
     '',
+    ...(c.principal?.root ? [t('help_code_howto'), ''] : []),
     t('help_status'),
     '',
     t('help_stats'),
