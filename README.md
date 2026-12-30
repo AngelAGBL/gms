@@ -671,6 +671,15 @@ podman stop gms-test-mongo
 `tests/integration-code.test.ts` covers the root-only code files (panel, Titan, import, switch off, every stored role, token).
 The tests pass explicit `TLS_KEY` / `TLS_CERT` (generated with `openssl`), so they never touch `/etc/gms/certs`.
 
+### Transfer benchmark
+`scripts/bench-transfer.ts` measures large-file throughput (MiB/s), time to first byte, server CPU and memory. It needs no extra packages and runs on Linux (CPU and memory come from `/proc`). It generates a random file in a temp directory, starts real `node src/app.ts` processes and downloads `gemini://localhost/dl/big.bin` in three scenarios: `direct` (static file from `public/`), `passthrough` (a `tls_mode: passthrough` route to a second server) and `proxy` (a normal `type: proxy` route to a second server). Each runs on `loopback` and `throttled`, a built-in TCP throttle that limits download bytes/s and adds a one-way delay (no root or `tc`).
+```bash
+node scripts/bench-transfer.ts --label baseline --out bench/baseline.json --md bench/baseline.md   # save a baseline
+node scripts/bench-transfer.ts --label after --out bench/after.json --compare bench/baseline.json  # re-run and show the change
+node scripts/bench-transfer.ts --size-mib 100 --reps 3 --scenarios direct --networks loopback       # quick run
+```
+Options: `--size-mib` (default 200, max 255 because relays count TLS bytes against the 256 MiB `max_response_bytes` cap), `--throttled-size-mib` (64), `--reps` (5 measured runs), `--warmup` (1 discarded run per cell), `--scenarios`, `--networks`, `--rate-mib` (25) and `--latency-ms` (20) for the throttle, `--out` (JSON), `--md` (markdown table), `--compare` (earlier JSON; the table shows the change of each median), `--keep`, `--verbose`. Results are medians, with min, max and IQR/median (spread) in the JSON; CPU and memory add up every server process in the path (the client is not included). Compare only runs made on the same machine and load.
+
 ## Static File Serving
 
 Place your files in the `public/` directory:
