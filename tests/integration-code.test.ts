@@ -97,22 +97,40 @@ for (const mode of ['normal', 'proxy'] as const) {
         assert.ok(!exists(name));
       });
     }
-    test('mkfile of a code name leads root to the confirmed write flow', async () => {
-      let r = await as(root, '/do/mkfile/', enc('+m.ts'));
-      assert.equal(r.status, 30, r.header);
-      assert.match(r.header, /\/do\/write\/%2Bm\.ts/);
-      assert.ok(!exists('+m.ts'));
-      r = await as(root, '/do/write/%2Bm.ts');
+    test('mkfile of a code name by root: one typed line creates it empty, after the warning', async () => {
+      let r = await as(root, '/do/mkfile/');
       assert.equal(r.status, 10, r.header);
-      assert.match(r.header, /CODE FILE/);
-      assert.equal((await as(root, '/do/write/%2Bm.ts', typed('wrong', BODY))).status, 59);
-      assert.ok(!exists('+m.ts'));
-      assert.equal((await as(root, '/do/write/%2Bm.ts', typed('+m.ts', BODY))).status, 30);
-      assert.equal(fs.readFileSync(path.join(srv.pub, '+m.ts'), 'utf-8'), BODY);
-      // Nested code name and a plain mkfile keep working.
-      assert.match((await as(root, '/do/mkfile/', enc('dm/+n.ts'))).header, /\/do\/write\/dm\/%2Bn\.ts/);
+      assert.match(r.header, /server privileges/);
+      assert.match(r.header, /tmp\.js/);
+      for (const name of CODE_NAMES) {
+        r = await as(root, '/do/mkfile/', enc(name));
+        assert.equal(r.status, 30, `${name}: ${r.header}`);
+        assert.match(r.header, /\/files\//);
+        assert.equal(fs.readFileSync(path.join(srv.pub, name), 'utf-8'), '', name);
+        // The existing file is never overwritten, even when it has content.
+        fs.writeFileSync(path.join(srv.pub, name), BODY);
+        r = await as(root, '/do/mkfile/', enc(name));
+        assert.equal(r.status, 59, `${name}: ${r.header}`);
+        assert.match(r.header, /Already exists/);
+        assert.equal(fs.readFileSync(path.join(srv.pub, name), 'utf-8'), BODY, `${name} was overwritten`);
+        fs.rmSync(path.join(srv.pub, name));
+      }
+      // Nested names create their parents; the empty file is edited with the existing confirmed flow.
+      assert.equal((await as(root, '/do/mkfile/', enc('dm/+n.ts'))).status, 30);
+      assert.equal(fs.readFileSync(path.join(srv.pub, 'dm/+n.ts'), 'utf-8'), '');
+      assert.equal((await as(root, '/do/write/dm/%2Bn.ts', typed('+n.ts', BODY))).status, 30);
+      assert.equal(fs.readFileSync(path.join(srv.pub, 'dm/+n.ts'), 'utf-8'), BODY);
+      // Same through a directory given in the path, and a plain mkfile keeps working.
+      assert.equal((await as(root, '/do/mkfile/dm', enc('+o.ts'))).status, 30);
+      assert.ok(exists('dm/+o.ts'));
       assert.equal((await as(root, '/do/mkfile/', enc('plain-mk.gmi'))).status, 30);
-      assert.ok(exists('plain-mk.gmi') && !exists('dm'));
+      assert.ok(exists('plain-mk.gmi'));
+      // Invalid names, the shadowed admin root and the temp prefix are refused and create nothing.
+      for (const bad of ['+a/../b.ts', 'admin/+x.ts', '.tmp-titan-abc', '+' + 'x'.repeat(300)]) {
+        const e = await as(root, '/do/mkfile/', enc(bad));
+        assert.ok([50, 59].includes(e.status), `${bad.slice(0, 12)}: ${e.header}`);
+      }
+      assert.ok(!exists('admin') && !exists('b.ts') && !exists('.tmp-titan-abc'));
       // The listing offers the code-file link to root only.
       assert.match((await as(root, '/files/')).body.toString(), /New code file \(root\)/);
     });

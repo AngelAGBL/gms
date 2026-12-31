@@ -113,14 +113,17 @@ export async function doAction(c: Ctx, action: string | undefined, pathParts: st
     }
     case 'mkfile':
     case 'mkdir': {
-      if (!has) return ask(action === 'mkfile' ? 'p_mkfile' : 'p_mkdir', rel || '');
+      // Root is told here that a code name runs with the server privileges: typing it is the confirmation.
+      if (!has) return ask(action === 'mkfile' ? (grant ? 'p_mkfile_root' : 'p_mkfile') : 'p_mkdir', rel || '');
       const name = value().replace(/^\/+/, '');
       const target = join(rel, name);
       noShadow(target);
       if (action === 'mkfile' && hasCodeName(target)) {
         if (!grant) return denyCode(target);
-        // Root continues in the `write` flow, which asks for the typed confirmation; nothing is created here.
-        return redirect(`${c.base}/do/write/${enc(target)}`);
+        // A single typed line (the name, after the warning in the prompt) creates it empty; an existing file is never touched.
+        await createFile(target, grant);
+        recordWrite(c, 'code-write', target);
+        return redirect(`${c.base}/files/${enc(target)}${done('mkfile')}`);
       }
       if (action === 'mkfile') await createFile(target);
       else await makeDir(target);

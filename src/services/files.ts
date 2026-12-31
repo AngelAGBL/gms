@@ -296,11 +296,11 @@ export function appendLine(rel: string, text: string, maxExisting: number, grant
   );
   return run;
 }
-/** Creates an empty file; fails with EXISTS if something is already there. Code names are always refused (create them with a write). */
-export async function createFile(rel: string): Promise<void> {
-  const { full, rel: norm } = await resolve(rel);
+/** Creates an empty file; fails with EXISTS if something is already there. Code names need a {@link CodeGrant}. */
+export async function createFile(rel: string, grant?: CodeGrant): Promise<void> {
+  const { full, rel: norm } = await resolve(rel, false, grant);
   if (norm === '') throw new FileError('BAD_PATH');
-  await ensureParents(norm);
+  await ensureParents(norm, grant);
   try {
     const fh = await fs.open(
       full,
